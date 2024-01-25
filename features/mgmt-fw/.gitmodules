@@ -1,0 +1,3 @@
+[submodule "common/core"]
+	path = common/core
+	url = git@gitlab.domain.com:svk/core.git
