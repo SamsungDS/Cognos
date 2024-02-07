@@ -1,7 +1,0 @@
-[CI/CD Configuration]
-.gitlab-ci.yml              @org/dss-devops
-sonar-project.properties    @org/dss-devops
-.config/                    @org/dss-devops
-
-[Code]
-*.yml                       @org/dss-devops
