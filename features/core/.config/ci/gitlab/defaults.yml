@@ -13,6 +13,9 @@ include:
   - project: org/tools
     ref: main
     file: .config/ci/gitlab/shellcheck.yml
+  - project: org/tools
+    ref: main
+    file: .config/ci/gitlab/coverage.yml
 
 variables:
   REPORT_DIR: build/reports
