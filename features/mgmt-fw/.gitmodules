@@ -1,3 +1,0 @@
-[submodule "common/core"]
-	path = common/core
-	url = https://gitlab.domain.com/org/core.git
