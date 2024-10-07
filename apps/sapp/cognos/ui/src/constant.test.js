@@ -28,3 +28,94 @@ describe('getImageByColor', () => {
     });
   });
 });
+
+describe('mappedHostList', () => {
+
+  test('should replace hosts with the next available host when there is no mapping', () => {
+    const hostList = [
+      { host: 'testhost414', color: '#0077C8' },
+      { host: 'testhost426', color: '#AC55FF' },
+      { host: 'testhost403', color: '#4F4F4F' },
+    ];
+
+    const hostToDeviceMapping = [
+      { devices: ['DEV_11-256G', 'DEV_8-256G'], host: 'testhost414' },
+    ];
+
+    const result = constants.mappedHostList(hostList, hostToDeviceMapping);
+
+    expect(result).toEqual([
+      { host: 'testhost414', color: '#4F4F4F', isActive: true },
+      { host: 'testhost426', color: '#4F4F4F', isActive: false },
+      { host: 'testhost403', color: '#4F4F4F', isActive: false }, // Replaced with the next available host
+    ]);
+  });
+
+  test('should keep the original color for hosts without mapping', () => {
+    const hostList = [
+      { host: 'testhost414', color: '#0077C8' },
+      { host: 'testhost426', color: '#AC55FF' },
+      { host: 'other-host', color: '#4F4F4F' },
+    ];
+
+    const hostToDeviceMapping = [
+      { devices: ['DEV_11-256G', 'DEV_8-256G'], host: 'testhost414' },
+    ];
+
+    const result = constants.mappedHostList(hostList, hostToDeviceMapping);
+
+    expect(result).toEqual([
+      { host: 'testhost414', color: '#4F4F4F', isActive: true },
+      { host: 'testhost426', color: '#4F4F4F', isActive: false },
+      { host: 'other-host', color: '#4F4F4F', isActive: false }, // Original color is kept
+    ]);
+  });
+});
+
+describe('mappedDeviceList', () => {
+  test('should map devices to their associated hosts correctly', () => {
+    const deviceList = [
+      { device: 'DEV_11-256G' },
+      { device: 'DEV_2-256G' },
+      { device: 'DEV_5-256G' },
+    ];
+
+    const hostList = [
+      { host: 'testhost414', color: '#0077C8' },
+      { host: 'testhost426', color: '#AC55FF' },
+    ];
+
+    const hostToDeviceMapping = [
+      { devices: ['DEV_11-256G', 'DEV_8-256G'], host: 'testhost414' },
+      { devices: ['DEV_2-256G', 'DEV_4-256G'], host: 'testhost426' },
+    ];
+
+    const result = constants.mappedDeviceList(deviceList, hostList, hostToDeviceMapping);
+
+    expect(result).toEqual([
+      { device: 'DEV_11-256G', host: 'testhost414', color: '#0077C8' },
+      { device: 'DEV_2-256G', host: 'testhost426', color: '#AC55FF' },
+      { device: 'DEV_5-256G', host: null, color: '#4F4F4F' }, // No mapping found
+    ]);
+  });
+
+  test('should assign default color if no host is associated', () => {
+    const deviceList = [
+      { device: 'DEV_3-256G' }, // No corresponding host mapping
+    ];
+
+    const hostList = [
+      { host: 'testhost414', color: '#0077C8' },
+    ];
+
+    const hostToDeviceMapping = [
+      { devices: ['DEV_11-256G', 'DEV_8-256G'], host: 'testhost414' },
+    ];
+
+    const result = constants.mappedDeviceList(deviceList, hostList, hostToDeviceMapping);
+
+    expect(result).toEqual([
+      { device: 'DEV_3-256G', host: null, color: '#4F4F4F' }, // No mapping found
+    ]);
+  });
+});
