@@ -8,6 +8,7 @@ The SVK Management Framework repository contains code related to REST API Server
 
 - Rockylinux 9
 - Ubuntu 22.04
+- Ubuntu 24.04
 
 ## Installation
 
@@ -22,8 +23,11 @@ Enable the Nexus repo for your distro, then install the `svk-mgmt-fw` packages v
 ### Ubuntu Installation
 
 ```bash
+source /etc/os-release
+UBUNTU_VER="${VERSION_ID%%.*}"
+
 wget --quiet --output-document /usr/share/keyrings/nexus.pgp  http://nexus.domain.com:8081/repository/svk_common/public.pgp
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/nexus.pgp] http://nexus.domain.com:8081/repository/svk_apt_ubuntu22 $(. /etc/os-release && echo $UBUNTU_CODENAME) main" > /etc/apt/sources.list.d/nexus.list
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/nexus.pgp] http://nexus.domain.com:8081/repository/svk_apt_ubuntu${UBUNTU_VER} $(. /etc/os-release && echo $UBUNTU_CODENAME) main" > /etc/apt/sources.list.d/nexus.list
 apt update
 apt-get install svk-mgmt-fw svk-mgmt-fw-dev -y
 
