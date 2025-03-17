@@ -24,17 +24,17 @@ describe('mappedHostList', () => {
     const result = constants.mappedHostList(hostList, hostToDeviceMapping);
 
     expect(result).toEqual([
-      { host: 'testhost414', color: '#4F4F4F', isActive: true },
-      { host: 'testhost426', color: '#4F4F4F', isActive: true },
-      { host: 'testhost403', color: '#4F4F4F', isActive: false }, // Replaced with the next available host
+      { host: 'testhost414', color: '#4F4F4F', isActive: true, "cluster": null },
+      { host: 'testhost426', color: '#4F4F4F', isActive: true, "cluster": null },
+      { host: 'testhost403', color: '#4F4F4F', isActive: false, "cluster": null }, // Replaced with the next available host
     ]);
   });
 
   test('should keep the original color for hosts without mapping', () => {
     const hostList = [
-      { host: 'testhost414', color: '#0077C8' },
-      { host: 'testhost426', color: '#AC55FF' },
-      { host: 'other-host', color: '#4F4F4F' },
+      { host: 'testhost414', color: '#0077C8', "cluster": null },
+      { host: 'testhost426', color: '#AC55FF', "cluster": null },
+      { host: 'other-host', color: '#4F4F4F', "cluster": null },
     ];
 
     const hostToDeviceMapping = [
@@ -45,9 +45,9 @@ describe('mappedHostList', () => {
     const result = constants.mappedHostList(hostList, hostToDeviceMapping);
 
     expect(result).toEqual([
-      { host: 'testhost414', color: '#4F4F4F', isActive: true },
-      { host: 'testhost426', color: '#4F4F4F', isActive: true },
-      { host: 'other-host', color: '#4F4F4F', isActive: false }, // Original color is kept
+      { host: 'testhost414', color: '#4F4F4F', isActive: true,"cluster": null },
+      { host: 'testhost426', color: '#4F4F4F', isActive: true, "cluster": null },
+      { host: 'other-host', color: '#4F4F4F', isActive: false, "cluster": null }, // Original color is kept
     ]);
   });
 });
