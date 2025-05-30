@@ -1,0 +1,8 @@
+[slat_node]
+testhost701
+
+[converged_node]
+testhost701
+
+[kernel_upgrade_node]
+testhost701
