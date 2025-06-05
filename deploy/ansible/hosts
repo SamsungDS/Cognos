@@ -6,9 +6,3 @@ testhost701
 
 [kernel_upgrade_node]
 testhost701
-
-[management_server]
-testhost528
-
-[application_server]
-testhost526
