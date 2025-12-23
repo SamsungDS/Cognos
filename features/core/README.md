@@ -9,6 +9,7 @@ SVK Core contains utilities and framework for [Management Framework](https://git
 - Rockylinux 9
 - Ubuntu 22.04
 - Ubuntu 24.04
+- Oracle Linux 10
 
 ## Installation
 
@@ -35,6 +36,14 @@ apt-get install svk-core svk-core-dev -y
 ```bash
 curl -fsSL http://nexus.domain.com:8081/repository/svk_common/nexus-$(. /etc/os-release && echo "$ID${VERSION_ID%%.*}").repo -o /etc/yum.repos.d/nexus.repo
 dnf install epel-release -y
+dnf install svk-core svk-core-devel -y
+```
+
+### Oracle Linux
+
+```bash
+curl -fsSL http://nexus.domain.com:8081/repository/svk_common/nexus-$(. /etc/os-release && echo "$ID${VERSION_ID%%.*}").repo -o /etc/yum.repos.d/nexus.repo
+dnf install oracle-epel-release-el10 -y
 dnf install svk-core svk-core-devel -y
 ```
 
