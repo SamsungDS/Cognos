@@ -44,7 +44,7 @@ dnf install svk-slat svk-slat-devel -y
 ```bash
 curl -fsSL http://nexus.domain.com:8081/repository/svk_common/nexus-$(. /etc/os-release && echo "$ID${VERSION_ID%%.*}").repo -o /etc/yum.repos.d/nexus.repo
 dnf install oracle-epel-release-el10 -y
-dnf install svk-mgmt-fw svk-mgmt-fw-devel -y
+dnf install svk-slat svk-slat-devel -y
 ```
 
 ## Build & Installation
