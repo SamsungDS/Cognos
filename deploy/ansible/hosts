@@ -8,7 +8,10 @@ testhost701
 testhost701
 
 [management_server]
-testhost708
+testhost708 type=''
 
 [application_server]
-testhost702
+testhost105 type='CMMD'
+
+[all:vars]
+scmc_mock_enable=true
