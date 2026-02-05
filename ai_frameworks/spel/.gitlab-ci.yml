@@ -8,9 +8,6 @@ include:
     file: .config/ci/gitlab/defaults.yml
   - project: org/tools
     ref: main
-    file: .config/ci/gitlab/clang-format.yml
-  - project: org/tools
-    ref: main
     file: .config/ci/gitlab/docker.yml
   - project: org/tools
     ref: main
