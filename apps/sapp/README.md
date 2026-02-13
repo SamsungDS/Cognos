@@ -18,6 +18,7 @@ cognos-ui: UI for Samsung Management Console
 
 - Rockylinux 9
 - Ubuntu 22.04
+- Oracle linux 10
 
 ## Versioning
 
@@ -184,6 +185,14 @@ chmod +x ./smoke_test.sh
 curl -fsSL http://nexus.domain.com:8081/repository/svk_common/nexus-$(. /etc/os-release && echo "$ID${VERSION_ID%%.*}").repo -o /etc/yum.repos.d/nexus.repo
 dnf install epel-release -y
 dnf install svk-app -y
+```
+
+
+#### Oracle Linux
+```bash
+curl -fsSL http://nexus.domain.com:8081/repository/svk_common/nexus-$(. /etc/os-release && echo "$ID${VERSION_ID%%.*}").repo -o /etc/yum.repos.d/nexus.repo
+dnf install oracle-epel-release-el10 -y
+dnf install svk-core svk-mgmt-fw -y
 ```
 
 ### SSL Configuration
