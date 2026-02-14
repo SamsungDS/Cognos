@@ -2,22 +2,21 @@
 set -eu
 
 # The name of this project
-SVK_PROJECT_NAME='SVK Template'
+SVK_PROJECT_NAME='SPEL'
 
 # Path variables
 SCRIPT_DIR=$(cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd)
 PROJECT_ROOT=$(realpath "$SCRIPT_DIR/..")
 BUILD_DIR="$PROJECT_ROOT/build"
-ARTIFACTS_DIR="$BUILD_DIR/artifacts"
 REPORTS_DIR="$BUILD_DIR/reports"
-# TESTS_DIR="$BUILD_DIR/tests"
-VENV_DIR=/usr/local/svk/template/venv
+TESTS_DIR="$PROJECT_ROOT/tests"
+VENV_DIR=/usr/local/svk/spel/venv
 
 # Default build options
 CMAKE_OPTIONS=()
 BUILD_RELEASE=false
 RUN_TESTS=false
-MAKE_INSTALL=false
+# MAKE_INSTALL=false
 
 help()
 {
@@ -34,9 +33,6 @@ help()
     echo "  If selected, all other build options are ignored."
     echo "-t | --run-tests"
     echo "  Execute unit tests for $SVK_PROJECT_NAME and generate code coverage reports."
-    echo "-p | --install-prefix"
-    echo "  Performs 'make install' to the specified path."
-    echo "  Path is relative to $BUILD_DIR unless you provide an absolute path."
     echo "-h | --help"
     echo "  Print this help."
     exit "$EXIT_CODE"
@@ -55,12 +51,6 @@ parse_options()
         RUN_TESTS=true
         CMAKE_OPTIONS+=("-DBUILD_TESTING=ON")
         CMAKE_OPTIONS+=("-DWITH_COVERAGE=ON")
-        shift
-        ;;
-        -p|--install-prefix)
-        MAKE_INSTALL=true
-        INSTALL_PREFIX="$2"
-        shift
         shift
         ;;
         -h|--help)
@@ -106,39 +96,12 @@ get_git_version() {
 }
 
 build_feature() {
-    # Append INSTALL_PREFIX to CMAKE_OPTIONS if we are installing
-    if $MAKE_INSTALL; then
-        CMAKE_OPTIONS+=("-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX")
-        CMAKE_OPTIONS+=("-DPKG_CONFIG_PREFIX=$INSTALL_PREFIX")
-    fi
-
-    # Display CMAKE_OPTIONS before building
-    printf "CMake options: %s\n" "${CMAKE_OPTIONS[@]}"
-    
-    # Build SVK Feature
-    mkdir --verbose --parents "$BUILD_DIR"
-    pushd "$BUILD_DIR"
-        # Build Commands below
-        # cmake "${CMAKE_OPTIONS[@]}" ..
-        # make "-j$(nproc)"
-        echo "$SVK_PROJECT_NAME build should happen here"
-    popd
-
+    python -m pip install --no-build-isolation -e .
     # Optionally execute tests
     if $RUN_TESTS; then
         execute_tests
     else
         echo "Skipping test execution"
-    fi
-
-    # Optionally install
-    if $MAKE_INSTALL; then
-        pushd "$BUILD_DIR"
-            # Install commands below
-            # make install
-        popd
-    else
-        echo "Skipping make install"
     fi
 }
 
@@ -147,7 +110,7 @@ execute_tests() {
     echo "Running unit tests..."
     mkdir --verbose --parent "$REPORTS_DIR"
     # test execution goes below
-    # ctest --output-junit "$REPORTS_DIR/gitlab_junit.xml" --test-dir "$TESTS_DIR"
+    python -m pytest "$TESTS_DIR"/test_*.py
     
     # Generate coverage reports and display results with summary to terminal
     echo "Generating coverage reports"
@@ -162,79 +125,13 @@ execute_tests() {
     #     "$BUILD_DIR"
 }
 
-move_artifacts() {
-    # Paths to move artifacts from
-    local MOVE_ARTIFACTS_DIR=$1
-    local MOVE_ARTIFACTS_SUFFIX=$2
-
-    # Path to move artifacts to
-    local OS_ARTIFACTS_DIR="$ARTIFACTS_DIR/$ID${VERSION_ID%%.*}"
-
-    # Create artifacts dir and move artifacts
-    mkdir --verbose --parents "$OS_ARTIFACTS_DIR"
-    mv --verbose "$MOVE_ARTIFACTS_DIR"/*."$MOVE_ARTIFACTS_SUFFIX" "$OS_ARTIFACTS_DIR"
-}
-
-build_rpm() {
-    # RPM vars
-    local SPECFILE=template.spec
-    local RPMBUILD_DIR="$BUILD_DIR/rpmbuild"
-
-    # Replace '-' with '_' in version string, in case current commit is not an exact tag
-    local RPM_VERSION=${GIT_VERSION//-/_}
-
-    # Only build RPM on supported OS
-    if [[ "$ID" == "rocky" ]]; then
-        # Prepare RPMBUILD directories - inside our build directory
-        rm -rf "$BUILD_DIR"
-        mkdir --verbose --parents "$RPMBUILD_DIR"/{BUILD,RPMS,SPECS}
-
-        # Build RPM
-        echo "Building $SPECFILE RPM..."
-        rpmbuild -bb --clean "$SCRIPT_DIR"/packaging/rpm/"$SPECFILE" \
-            --define "_topdir $RPMBUILD_DIR" \
-            --define "svk_rpm_version $RPM_VERSION" \
-            --define "svk_os_version $ID$VERSION_ID"
-
-        # Move RPMs to artifacts dir
-        move_artifacts "$RPMBUILD_DIR/RPMS/$(rpm --eval '%{_arch}')" rpm
-    else
-        echo "Skipping $SPECFILE RPM build for OS: $ID"
-    fi
-}
-
 build_deb() {
     # Debian Package vars
-    local DEBIAN_DIR="$BUILD_DIR/debian"
+    # local DEBIAN_DIR="$BUILD_DIR/debian"
 
     # Only build Debian Package on supported OS
     if [[ "$ID" == "ubuntu" ]]; then
-        # Prepare Debian package files
-        rm -rf "$BUILD_DIR"
-        mkdir --verbose --parent "$BUILD_DIR"
-        cp --verbose -r "$PROJECT_ROOT"/scripts/packaging/debian "$BUILD_DIR/"
-
-        echo "Updating $DEBIAN_DIR/changelog for this build"
-        # Append git commit history to changelog
-        sed -i -e "/.*DEB_CHANGELOG.*$/r /dev/stdin" -e "s/.*DEB_CHANGELOG.*$//" "$DEBIAN_DIR/changelog" <<< "$(git -C "$PROJECT_ROOT" log --pretty=format:'  * %aD %an - %s' --no-merges)"
-        # Update changelog version string
-        sed -i "s/DEB_VERSION/$GIT_VERSION-$ID$VERSION_ID/g" "$DEBIAN_DIR/changelog"
-        # Update changelog timestamp
-        sed -i "s/DEB_TIMESTAMP/$(date -R)/g" "$DEBIAN_DIR/changelog"
-        # Update changelog OS version
-        sed -i "s/DEB_OSVER/$ID$VERSION_ID/g" "$DEBIAN_DIR/changelog"
-
-        pushd "$BUILD_DIR"
-            echo "Building $SVK_PROJECT_NAME Debian packages..."
-            # Build Debian packages - generate binaries only, do not sign packages
-            dpkg-buildpackage -b -us -uc --no-sign
-
-            # Delete .bindinfo and .changes files, since we don't care about them and can't suppress them
-            rm --verbose -f ../*.buildinfo ../*.changes
-
-            # Move Debian Packages to artifacts dir
-            move_artifacts "$PROJECT_ROOT" deb
-        popd
+        python -m build --wheel --no-isolation
     else
         echo "Skipping $SVK_PROJECT_NAME Debian package build for OS: $ID"
     fi
@@ -248,7 +145,6 @@ activate_venv
 if $BUILD_RELEASE; then
     # Build release packages
     build_deb
-    build_rpm
 else
     build_feature
 fi

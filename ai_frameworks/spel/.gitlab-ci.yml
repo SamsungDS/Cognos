@@ -1,7 +1,7 @@
 include:
   - .config/ci/gitlab/build.yml
   - .config/ci/gitlab/publish.yml
-  - .config/ci/gitlab/sonar.yml
+  # - .config/ci/gitlab/sonar.yml commenting out for now
   - .config/ci/gitlab/unit.yml
   - project: org/tools
     ref: main
@@ -32,6 +32,4 @@ variables:
 build docker:
   parallel:
     matrix:
-      - DOCKERFILE_NAME: rocky9
-      - DOCKERFILE_NAME: ubuntu22
       - DOCKERFILE_NAME: ubuntu24

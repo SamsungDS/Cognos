@@ -11,6 +11,7 @@ install_packages() {
         debhelper
         g++
         git
+        python3-dev
         python3-virtualenv
         tar
         unzip
@@ -53,7 +54,7 @@ configure_nexus() {
 }
 
 install_packages
-configure_nexus
+# configure_nexus
 
 # Post-install Docker optimizations
 if [[ $DOCKER ]]; then
