@@ -27,7 +27,7 @@ variables:
   SONAR_COVERAGE_REPORT: $REPORT_DIR/sonar_coverage.xml
   GITLAB_COVERAGE_REPORT: $REPORT_DIR/gitlab_coverage.xml
   GITLAB_JUNIT_REPORT: $REPORT_DIR/gitlab_junit.xml
-  ARTIFACTS_DIR: build/artifacts
+  ARTIFACTS_DIR: dist
 
 build docker:
   parallel:

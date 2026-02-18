@@ -9,7 +9,7 @@ publish release artifacts - Gitlab:
     - echo "Tagged Version - $VERSION"
     # publish artifacts to Gitlab 
     - |
-      find ./$ARTIFACTS_DIR/ -type f \( -name "*.tgz" -o -name "*.rpm" -o -name "*.deb" \) -exec sh -c \
+      find ./$ARTIFACTS_DIR/ -type f \( -name "*.whl" \) -exec sh -c \
       ' \
         FILEPATH="$1"
         FILENAME="$(basename "$FILEPATH")"
@@ -29,39 +29,21 @@ publish release artifacts - Gitlab:
 publish release artifacts - Nexus:
   extends: publish release artifacts - Gitlab
   script:
-    # publish RPMs to Nexus 
     - |
-      find ./$ARTIFACTS_DIR/$OS/ -type f -name "*.rpm" -exec sh -c \
-        ' \
-          FILEPATH="$1"
-          FILENAME="$(basename "$FILEPATH")"
-          REPONAME="svk_yum_$OS"
-          NEXUS_REPO_URL="$NEXUS_URL/$REPONAME/"
-          if ! curl --fail --verbose --user "$NEXUS_USER:$NEXUS_SECRET" \
-                  --upload-file "$FILEPATH" \
-                  "$NEXUS_REPO_URL"; then
-              echo "ERROR: Failed to upload $FILENAME to $NEXUS_REPO_URL"
+      find ./$ARTIFACTS_DIR/ -type f -name "*.whl" -exec sh -c \
+          ' \
+            FILEPATH="$1"
+            FILENAME="$(basename "$FILEPATH")"
+            PYPI_REPO_NAME="spel"
+            if ! curl --fail --verbose --user "$NEXUS_USER:$NEXUS_SECRET" \
+                -X POST "$NEXUS_URL/service/rest/v1/components?repository=$PYPI_REPO_NAME" \
+                -H "accept: application/json" \
+                -H "Content-Type: multipart/form-data" \
+                -F "pypi.asset=@$FILEPATH"; then
+              echo "ERROR: Failed to upload $FILENAME to $NEXUS_URL"
               exit 1
-          fi
-        ' shell {} \;
-    # publish Debian Packages to Nexus
-    - |
-      find ./$ARTIFACTS_DIR/$OS/ -type f -name "*.deb" -exec sh -c \
-        ' \
-          FILEPATH="$1"
-          FILENAME="$(basename "$FILEPATH")"
-          REPONAME="svk_apt_$OS"
-          NEXUS_REPO_URL="$NEXUS_URL/$REPONAME/"
-          if ! curl --fail --verbose --user "$NEXUS_USER:$NEXUS_SECRET" \
-              --header "Content-Type: multipart/form-data" \
-              --data-binary "@$FILEPATH" \
-              "$NEXUS_REPO_URL"; then
-            echo "ERROR: Failed to upload $FILENAME to $NEXUS_REPO_URL"
-            exit 1
-          fi
-        ' shell {} \;
+            fi
+          ' shell {} \;
   parallel:
     matrix:
-      - OS: rocky9
-      - OS: ubuntu22
       - OS: ubuntu24
