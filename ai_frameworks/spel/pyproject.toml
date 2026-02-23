@@ -33,3 +33,13 @@ Homepage = "https://pytorch.org"
 Repository = "https://github.com/pytorch/pytorch"
 Documentation = "https://pytorch.org/docs"
 Forum = "https://discuss.pytorch.org"
+
+[tool.coverage.run]
+branch = true
+relative_files = true
+omit = [
+    "_remote_module_non_scriptable",
+    "tests/*",
+    "setup.py",
+    "_utils.py"
+]

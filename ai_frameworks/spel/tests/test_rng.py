@@ -18,10 +18,17 @@ class TestRNG(TestCase):
         state = torch.openreg.get_rng_state(0)
         torch.openreg.set_rng_state(state, 0)
 
+        # get/set current device state
+        state = torch.openreg.get_rng_state()
+        torch.openreg.set_rng_state(state)
+
     def test_manual_seed(self):
         """Test manual seed setting"""
         torch.openreg.manual_seed_all(2024)
         self.assertEqual(torch.openreg.initial_seed(), 2024)
+
+        torch.openreg.manual_seed(2026)
+        self.assertEqual(torch.openreg.initial_seed(), 2026)
 
     def test_generator_seed(self):
         """Test generator seed setting"""

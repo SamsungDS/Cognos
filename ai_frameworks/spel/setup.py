@@ -16,7 +16,7 @@ IS_WINDOWS = platform.system() == "Windows"
 
 BASE_DIR = os.path.dirname(os.path.realpath(__file__))
 RUN_BUILD_DEPS = any(arg in {"clean", "dist_info"} for arg in sys.argv)
-
+CMAKE_OPTIONS = os.environ.get("CMAKE_OPTIONS", "")
 
 def make_relative_rpath_args(path):
     if IS_DARWIN:
@@ -48,6 +48,7 @@ def build_deps():
         + os.path.realpath(os.path.join(BASE_DIR, "torch_openreg")),
         "-DPYTHON_INCLUDE_DIR=" + sysconfig.get_paths().get("include"),
         "-DPYTORCH_INSTALL_DIR=" + get_pytorch_dir(),
+        CMAKE_OPTIONS
     ]
 
     subprocess.check_call(
@@ -111,6 +112,14 @@ def main():
             "-Wno-unknown-pragmas",
             "-fno-strict-aliasing",
         ]
+        if "-DWITH_COVERAGE=ON" in CMAKE_OPTIONS:
+            coverage_args = [
+                "-O0",
+                "-g",
+                "--coverage"
+            ]
+            extra_compile_args += coverage_args
+            extra_link_args += ["--coverage"]
 
     ext_modules = [
         Extension(

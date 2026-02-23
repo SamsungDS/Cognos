@@ -14,16 +14,16 @@ sonar-scanner:
   script:
     # Scan with sonar-scanner
     # Uncomment below to scan once there is a real build
-    # - /"$SONAR_SCANNER_DIR"/bin/sonar-scanner -Dsonar.coverageReportPaths=$SONAR_COVERAGE_REPORT
-    echo "sonar-scanner command should run in this stage"
+    - /"$SONAR_SCANNER_DIR"/bin/sonar-scanner -Dsonar.coverageReportPaths=$SONAR_COVERAGE_REPORT -Dsonar.python.coverage.reportPaths=$REPORT_DIR/python_coverage.xml
+    - echo "sonar-scanner command run successfully"
   needs:
     - job: unit test
       parallel:
         matrix:
-          - DOCKERFILE_NAME: rocky9
+          - DOCKERFILE_NAME: ubuntu24
   allow_failure: false
   variables:
-    DOCKERFILE_NAME: rocky9
+    DOCKERFILE_NAME: ubuntu24
     IMAGE_TAG: $CI_REGISTRY_IMAGE:${DOCKERFILE_NAME}-$DOCKER_BRANCH_NAME
     GIT_DEPTH: 0
   rules:

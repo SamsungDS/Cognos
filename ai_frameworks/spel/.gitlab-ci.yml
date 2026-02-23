@@ -1,7 +1,7 @@
 include:
   - .config/ci/gitlab/build.yml
   - .config/ci/gitlab/publish.yml
-  # - .config/ci/gitlab/sonar.yml commenting out for now
+  - .config/ci/gitlab/sonar.yml
   - .config/ci/gitlab/unit.yml
   - project: org/tools
     ref: main
@@ -24,8 +24,8 @@ include:
 
 variables:
   REPORT_DIR: build/reports
-  SONAR_COVERAGE_REPORT: $REPORT_DIR/sonar_coverage.xml
-  GITLAB_COVERAGE_REPORT: $REPORT_DIR/gitlab_coverage.xml
+  SONAR_COVERAGE_REPORT: $REPORT_DIR/cpp_sonar_coverage.xml
+  GITLAB_COVERAGE_REPORT: $REPORT_DIR/merged_coverage.xml
   GITLAB_JUNIT_REPORT: $REPORT_DIR/gitlab_junit.xml
   ARTIFACTS_DIR: dist
 

@@ -49,7 +49,6 @@ parse_options()
         ;;
         -t|--run-tests)
         RUN_TESTS=true
-        CMAKE_OPTIONS+=("-DBUILD_TESTING=ON")
         CMAKE_OPTIONS+=("-DWITH_COVERAGE=ON")
         shift
         ;;
@@ -72,6 +71,7 @@ activate_venv() {
     else
         # shellcheck disable=SC1091
         source "$VENV_DIR/bin/activate"
+        echo "none"
     fi
 }
 
@@ -96,11 +96,13 @@ get_git_version() {
 }
 
 build_feature() {
-    python -m pip install --no-build-isolation -e .
     # Optionally execute tests
     if $RUN_TESTS; then
+        # Using setup.py to stop pip from putting stub.o into /tmp
+        CMAKE_OPTIONS="${CMAKE_OPTIONS[0]}" python setup.py build_ext --inplace
         execute_tests
     else
+        CMAKE_OPTIONS="${CMAKE_OPTIONS[0]}" python -m pip install -v --no-build-isolation -e .
         echo "Skipping test execution"
     fi
 }
@@ -110,19 +112,31 @@ execute_tests() {
     echo "Running unit tests..."
     mkdir --verbose --parent "$REPORTS_DIR"
     # test execution goes below
-    python -m pytest "$TESTS_DIR"/test_*.py
+    # Generates coverage for python
+    python -m pytest \
+        --cov="$PROJECT_ROOT" \
+        --cov-report=term-missing \
+        --cov-report=xml:"$REPORTS_DIR/python_coverage.xml" \
+        --junit-xml="$REPORTS_DIR/gitlab_junit.xml" \
+        "$TESTS_DIR"
     
     # Generate coverage reports and display results with summary to terminal
     echo "Generating coverage reports"
-    # Coverage report generation goes below
-    # gcovr \
-    #     --xml "$REPORTS_DIR/gitlab_coverage.xml" \
-    #     --sonarqube "$REPORTS_DIR/sonar_coverage.xml" \
-    #     --txt-metric line --txt \
-    #     --print-summary \
-    #     --root "$PROJECT_ROOT" \
-    #     --exclude "$PROJECT_ROOT/build" \
-    #     "$BUILD_DIR"
+    # Generate C++ coverage reports
+    gcovr \
+        --decisions \
+        --exclude-throw-branches \
+        --exclude-unreachable-branches \
+        --xml "$REPORTS_DIR/cpp_gitlab_coverage.xml" \
+        --sonarqube "$REPORTS_DIR/cpp_sonar_coverage.xml" \
+        --txt-metric line --txt \
+        --print-summary \
+        --root "$PROJECT_ROOT" \
+        --exclude "$PROJECT_ROOT/build" \
+        "$BUILD_DIR"
+    
+    # Create merged coverage report
+    python "$PROJECT_ROOT/scripts/merge_cov.py"
 }
 
 build_deb() {
