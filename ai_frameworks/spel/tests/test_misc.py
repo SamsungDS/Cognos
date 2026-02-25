@@ -8,11 +8,14 @@ from torch.testing._internal.common_utils import run_tests, skipIfTorchDynamo, T
 
 
 class TestBackendModule(TestCase):
+    # class scope test settings for switching backend easily
+    # example: "spel", "cuda", "cpu", etc. 
+    backend = "spel"
     def test_backend_module_name(self):
         """Test backend module name query and renaming"""
-        self.assertEqual(torch._C._get_privateuse1_backend_name(), "openreg")
+        self.assertEqual(torch._C._get_privateuse1_backend_name(), self.backend)
         # backend can be renamed to the same name multiple times
-        torch.utils.rename_privateuse1_backend("openreg")
+        torch.utils.rename_privateuse1_backend(self.backend)
         with self.assertRaisesRegex(RuntimeError, "has already been set"):
             torch.utils.rename_privateuse1_backend("dev")
 
@@ -25,11 +28,11 @@ class TestBackendModule(TestCase):
         with self.assertRaisesRegex(RuntimeError, "Expected one of cpu"):
             torch._register_device_module("dev", generate_faked_module())
         with self.assertRaisesRegex(RuntimeError, "The runtime module of"):
-            torch._register_device_module("openreg", generate_faked_module())
+            torch._register_device_module(self.backend, generate_faked_module())
 
     def test_backend_module_function(self):
         """Test backend module function access"""
-        with self.assertRaisesRegex(RuntimeError, "Try to call torch.openreg"):
+        with self.assertRaisesRegex(RuntimeError, "Try to call torch.spel"):
             torch.utils.backend_registration._get_custom_mod_func("func_name_")
         self.assertTrue(
             torch.utils.backend_registration._get_custom_mod_func("device_count")() == 2
@@ -38,7 +41,7 @@ class TestBackendModule(TestCase):
     def test_backend_module_function_error_handling(self):
         """Test error handling for backend module functions"""
         # Test non-existent function
-        with self.assertRaisesRegex(RuntimeError, "Try to call torch.openreg"):
+        with self.assertRaisesRegex(RuntimeError, "Try to call torch.spel"):
             torch.utils.backend_registration._get_custom_mod_func("non_existent_func")
 
         # Test valid function
@@ -49,34 +52,37 @@ class TestBackendModule(TestCase):
 
 
 class TestBackendProperty(TestCase):
+    # class scope test settings for switching backend easily
+    # example: "spel", "cuda", "cpu", etc. 
+    backend = "spel"
     def test_backend_generate_methods(self):
         """Test backend method generation"""
         with self.assertRaisesRegex(RuntimeError, "The custom device module of"):
             torch.utils.generate_methods_for_privateuse1_backend()
 
-        self.assertTrue(hasattr(torch.Tensor, "is_openreg"))
-        self.assertTrue(hasattr(torch.Tensor, "openreg"))
-        self.assertTrue(hasattr(torch.TypedStorage, "is_openreg"))
-        self.assertTrue(hasattr(torch.TypedStorage, "openreg"))
-        self.assertTrue(hasattr(torch.UntypedStorage, "is_openreg"))
-        self.assertTrue(hasattr(torch.UntypedStorage, "openreg"))
-        self.assertTrue(hasattr(torch.nn.Module, "openreg"))
-        self.assertTrue(hasattr(torch.nn.utils.rnn.PackedSequence, "is_openreg"))
-        self.assertTrue(hasattr(torch.nn.utils.rnn.PackedSequence, "openreg"))
+        self.assertTrue(hasattr(torch.Tensor, "is_{}".format(self.backend)))
+        self.assertTrue(hasattr(torch.Tensor, self.backend))
+        self.assertTrue(hasattr(torch.TypedStorage, "is_{}".format(self.backend)))
+        self.assertTrue(hasattr(torch.TypedStorage, self.backend))
+        self.assertTrue(hasattr(torch.UntypedStorage, "is_{}".format(self.backend)))
+        self.assertTrue(hasattr(torch.UntypedStorage, self.backend))
+        self.assertTrue(hasattr(torch.nn.Module, self.backend))
+        self.assertTrue(hasattr(torch.nn.utils.rnn.PackedSequence, "is_{}".format(self.backend)))
+        self.assertTrue(hasattr(torch.nn.utils.rnn.PackedSequence, self.backend))
 
     def test_backend_tensor_methods(self):
         """Test backend tensor methods"""
         x = torch.empty(4, 4)
-        self.assertFalse(x.is_openreg)
+        self.assertFalse(eval("x.is_{}".format(self.backend)))
 
-        y = x.openreg(torch.device("openreg"))
-        self.assertTrue(y.is_openreg)
-        z = x.openreg(torch.device("openreg:0"))
-        self.assertTrue(z.is_openreg)
-        n = x.openreg(0)
-        self.assertTrue(n.is_openreg)
+        y = eval("x.{}(torch.device(self.backend))".format(self.backend))
+        self.assertTrue(eval("y.is_{}".format(self.backend)))
+        z = eval("x.{d}(torch.device(\"{d}:0\"))".format(d=self.backend))
+        self.assertTrue(eval("z.is_{}".format(self.backend)))
+        n = eval("x.{}(0)".format(self.backend))
+        self.assertTrue(eval("n.is_{}".format(self.backend)))
 
-    @unittest.skip("Need to support Parameter in openreg")
+    @unittest.skip("Need to support Parameter in spel")
     def test_backend_module_methods(self):
         """Test backend module methods (currently skipped)"""
 
@@ -90,25 +96,25 @@ class TestBackendProperty(TestCase):
 
         module = FakeModule()
         self.assertEqual(module.x.device.type, "cpu")
-        module.openreg()  # type: ignore[misc]
-        self.assertEqual(module.x.device.type, "openreg")
+        eval("module.{}()".format(self.backend))  # type: ignore[misc]
+        self.assertEqual(module.x.device.type, self.backend)
 
-    @unittest.skip("Need to support untyped_storage in openreg")
+    @unittest.skip("Need to support untyped_storage")
     def test_backend_storage_methods(self):
         """Test backend storage methods (currently skipped)"""
         x = torch.empty(4, 4)
 
         x_cpu = x.storage()
-        self.assertFalse(x_cpu.is_openreg)
-        x_openreg = x_cpu.openreg()
-        self.assertTrue(x_openreg.is_openreg)
+        self.assertFalse(eval("x_cpu.is_{}".format(self.backend)))
+        x_device = eval("x_cpu.{}()".format(self.backend))
+        self.assertTrue(eval("x_device.is_{}".format(self.backend)))
 
         y = torch.empty(4, 4)
 
         y_cpu = y.untyped_storage()
-        self.assertFalse(y_cpu.is_openreg)
-        y_openreg = y_cpu.openreg()
-        self.assertTrue(y_openreg.is_openreg)
+        self.assertFalse(eval("y_cpu.is_{}".format(self.backend)))
+        y_device = eval("y_cpu.{}()".format(self.backend))
+        self.assertTrue(eval("y_device.is_{}".format(self.backend)))
 
     def test_backend_packed_sequence_methods(self):
         """Test backend PackedSequence methods"""
@@ -116,10 +122,10 @@ class TestBackendProperty(TestCase):
         y = torch.tensor([1, 1, 1, 1, 1])
 
         z_cpu = torch.nn.utils.rnn.PackedSequence(x, y)
-        self.assertFalse(z_cpu.is_openreg)
+        self.assertFalse(eval("z_cpu.is_{}".format(self.backend)))
 
-        z_openreg = z_cpu.openreg()
-        self.assertTrue(z_openreg.is_openreg)
+        z_device = eval("z_cpu.{}()".format(self.backend))
+        self.assertTrue(eval("z_device.is_{}".format(self.backend)))
 
     def test_backend_packed_sequence_properties(self):
         """Test PackedSequence backend properties"""
@@ -127,47 +133,51 @@ class TestBackendProperty(TestCase):
         y = torch.tensor([1, 1, 1, 1, 1])
 
         z_cpu = torch.nn.utils.rnn.PackedSequence(x, y)
-        self.assertFalse(z_cpu.is_openreg)
+        self.assertFalse(eval("z_cpu.is_{}".format(self.backend)))
 
-        z_openreg = z_cpu.openreg()
-        self.assertTrue(z_openreg.is_openreg)
+        z_device = eval("z_cpu.{}()".format(self.backend))
+        self.assertTrue(eval("z_device.is_{}".format(self.backend)))
 
         # Test that data is on correct device
-        self.assertTrue(z_openreg.data.is_openreg)
+        self.assertTrue(eval("z_device.data.is_{}".format(self.backend)))
 
     def test_backend_tensor_methods_different_devices(self):
         """Test tensor methods with different device indices"""
         x = torch.empty(4, 4)
 
-        y0 = x.openreg(0)
-        self.assertTrue(y0.is_openreg)
+        y0 = eval("x.{}(0)".format(self.backend))
+        self.assertTrue(eval("y0.is_{}".format(self.backend)))
         self.assertEqual(y0.device.index, 0)
 
-        y1 = x.openreg(1)
-        self.assertTrue(y1.is_openreg)
+        y1 = eval("x.{}(1)".format(self.backend))
+        self.assertTrue(eval("y1.is_{}".format(self.backend)))
         self.assertEqual(y1.device.index, 1)
 
-        y_none = x.openreg(torch.device("openreg"))
-        self.assertTrue(y_none.is_openreg)
+        y_none = eval("x.{d}(torch.device(\"{d}\"))".format(d=self.backend))
+        self.assertTrue(eval("y_none.is_{}".format(self.backend)))
 
 
 class TestTensorType(TestCase):
+    # class scope test settings for switching backend easily
+    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc. 
+    backend = "spel"
+    import torch.spel as torch_dev
     def test_backend_tensor_type(self):
         """Test tensor type string representation for different dtypes"""
         dtypes_map = {
-            torch.bool: "torch.openreg.BoolTensor",
-            torch.double: "torch.openreg.DoubleTensor",
-            torch.float32: "torch.openreg.FloatTensor",
-            torch.half: "torch.openreg.HalfTensor",
-            torch.int32: "torch.openreg.IntTensor",
-            torch.int64: "torch.openreg.LongTensor",
-            torch.int8: "torch.openreg.CharTensor",
-            torch.short: "torch.openreg.ShortTensor",
-            torch.uint8: "torch.openreg.ByteTensor",
+            torch.bool: "torch.{}.BoolTensor".format(self.backend),
+            torch.double: "torch.{}.DoubleTensor".format(self.backend),
+            torch.float32: "torch.{}.FloatTensor".format(self.backend),
+            torch.half: "torch.{}.HalfTensor".format(self.backend),
+            torch.int32: "torch.{}.IntTensor".format(self.backend),
+            torch.int64: "torch.{}.LongTensor".format(self.backend),
+            torch.int8: "torch.{}.CharTensor".format(self.backend),
+            torch.short: "torch.{}.ShortTensor".format(self.backend),
+            torch.uint8: "torch.{}.ByteTensor".format(self.backend),
         }
 
         for dtype, str in dtypes_map.items():
-            x = torch.empty(4, 4, dtype=dtype, device="openreg")
+            x = torch.empty(4, 4, dtype=dtype, device=self.backend)
             self.assertTrue(x.type() == str)
 
     # Note that all dtype-d Tensor objects here are only for legacy reasons
@@ -179,16 +189,16 @@ class TestTensorType(TestCase):
         tensor_cpu = torch.randn([8]).float()
         self.assertEqual(tensor_cpu.type(), "torch.FloatTensor")
 
-        tensor_openreg = tensor_cpu.openreg()
-        self.assertEqual(tensor_openreg.type(), "torch.openreg.FloatTensor")
+        tensor_device = eval("tensor_cpu.{}()".format(self.backend))
+        self.assertEqual(tensor_device.type(), "torch.{}.FloatTensor".format(self.backend))
 
         # Storage
         storage_cpu = tensor_cpu.storage()
         self.assertEqual(storage_cpu.type(), "torch.FloatStorage")
 
-        tensor_openreg = tensor_cpu.openreg()
-        storage_openreg = tensor_openreg.storage()
-        self.assertEqual(storage_openreg.type(), "torch.storage.TypedStorage")
+        tensor_device = eval("tensor_cpu.{}()".format(self.backend))
+        storage_device = tensor_device.storage()
+        self.assertEqual(storage_device.type(), "torch.storage.TypedStorage")
 
         class CustomFloatStorage:
             @property
@@ -200,23 +210,23 @@ class TestTensorType(TestCase):
                 return "FloatStorage"
 
         try:
-            torch.openreg.FloatStorage = CustomFloatStorage()
-            self.assertEqual(storage_openreg.type(), "torch.openreg.FloatStorage")
+            self.torch_dev.FloatStorage = CustomFloatStorage()
+            self.assertEqual(storage_device.type(), "torch.{}.FloatStorage".format(self.backend))
 
             # test custom int storage after defining FloatStorage
-            tensor_openreg = tensor_cpu.int().openreg()
-            storage_openreg = tensor_openreg.storage()
-            self.assertEqual(storage_openreg.type(), "torch.storage.TypedStorage")
+            tensor_device = eval("tensor_cpu.int().{}()".format(self.backend))
+            storage_device = tensor_device.storage()
+            self.assertEqual(storage_device.type(), "torch.storage.TypedStorage")
         finally:
-            torch.openreg.FloatStorage = None
+            self.torch_dev.FloatStorage = None
 
     def test_backend_storage_type_consistency(self):
         """Test storage type consistency"""
-        tensor = torch.randn(4, 4, device="openreg")
+        tensor = torch.randn(4, 4, device=self.backend)
         storage = tensor.storage()
 
         # Storage should be on same device
-        self.assertTrue(storage.is_openreg)
+        self.assertTrue(eval("storage.is_{}".format(self.backend)))
 
         # Test storage size
         self.assertEqual(storage.size(), tensor.numel())

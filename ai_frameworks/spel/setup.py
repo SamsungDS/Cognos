@@ -45,7 +45,7 @@ def build_deps():
 
     cmake_args = [
         "-DCMAKE_INSTALL_PREFIX="
-        + os.path.realpath(os.path.join(BASE_DIR, "torch_openreg")),
+        + os.path.realpath(os.path.join(BASE_DIR, "torch_spel")),
         "-DPYTHON_INCLUDE_DIR=" + sysconfig.get_paths().get("include"),
         "-DPYTORCH_INSTALL_DIR=" + get_pytorch_dir(),
         CMAKE_OPTIONS
@@ -76,12 +76,12 @@ def build_deps():
 
 class BuildClean(clean):
     def run(self):
-        for i in ["build", "install", "torch_openreg/lib"]:
+        for i in ["build", "install", "torch_spel/lib"]:
             dirs = os.path.join(BASE_DIR, i)
             if os.path.exists(dirs) and os.path.isdir(dirs):
                 shutil.rmtree(dirs)
 
-        for dirpath, _, filenames in os.walk(os.path.join(BASE_DIR, "torch_openreg")):
+        for dirpath, _, filenames in os.walk(os.path.join(BASE_DIR, "torch_spel")):
             for filename in filenames:
                 if filename.endswith(".so"):
                     os.remove(os.path.join(dirpath, filename))
@@ -123,18 +123,18 @@ def main():
 
     ext_modules = [
         Extension(
-            name="torch_openreg._C",
-            sources=["torch_openreg/csrc/stub.c"],
+            name="torch_spel._C",
+            sources=["torch_spel/csrc/stub.c"],
             language="c",
             extra_compile_args=extra_compile_args,
             libraries=["torch_bindings"],
-            library_dirs=[os.path.join(BASE_DIR, "torch_openreg/lib")],
+            library_dirs=[os.path.join(BASE_DIR, "torch_spel/lib")],
             extra_link_args=extra_link_args,
         )
     ]
 
     package_data = {
-        "torch_openreg": [
+        "torch_spel": [
             "lib/*.so*",
             "lib/*.dylib*",
             "lib/*.dll",
@@ -153,7 +153,7 @@ def main():
         include_package_data=False,
         entry_points={
             "torch.backends": [
-                "torch_openreg = torch_openreg:_autoload",
+                "torch_spel = torch_spel:_autoload",
             ],
         },
     )

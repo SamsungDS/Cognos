@@ -1,5 +1,6 @@
 # Owner(s): ["module: PrivateUse1"]
 
+import pytest
 import multiprocessing
 
 import torch
@@ -8,6 +9,11 @@ from torch.testing._internal.common_utils import run_tests, skipIfWindows, TestC
 
 
 class TestDevice(TestCase):
+    # class scope test settings for switching backend easily
+    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc. 
+    backend = "spel"
+    import torch_spel
+    import torch.spel as torch_dev
     def test_device_count(self):
         """Test device count query"""
         count = torch.accelerator.device_count()
@@ -38,7 +44,7 @@ class TestDevice(TestCase):
             torch.accelerator.set_device_index(2)
 
     def test_device_capability(self):
-        capability = torch.accelerator.get_device_capability("openreg:0")
+        capability = torch.accelerator.get_device_capability("{}:0".format(self.backend))
         supported_dtypes = capability["supported_dtypes"]
         expected_dtypes = get_all_dtypes(include_complex32=True, include_qint=True)
 
@@ -46,21 +52,21 @@ class TestDevice(TestCase):
 
     def test_device_properties(self):
         """Test device properties"""
-        device = torch.device("openreg:0")
-        self.assertEqual(device.type, "openreg")
+        device = torch.device("{}:0".format(self.backend))
+        self.assertEqual(device.type, self.backend)
         self.assertEqual(device.index, 0)
 
-        device = torch.device("openreg")
-        self.assertEqual(device.type, "openreg")
+        device = torch.device(self.backend)
+        self.assertEqual(device.type, self.backend)
         self.assertIsNone(device.index)
 
     def test_tensor_device(self):
         """Test tensor device assignment"""
-        x = torch.randn(2, 3, device="openreg")
-        self.assertEqual(x.device.type, "openreg")
+        x = torch.randn(2, 3, device=self.backend)
+        self.assertEqual(x.device.type, self.backend)
 
-        x = torch.randn(2, 3, device="openreg:1")
-        self.assertEqual(x.device.type, "openreg")
+        x = torch.randn(2, 3, device="{}:1".format(self.backend))
+        self.assertEqual(x.device.type, self.backend)
         self.assertEqual(x.device.index, 1)
 
     def test_device_guard(self):
@@ -78,10 +84,10 @@ class TestDevice(TestCase):
         try:
             torch.accelerator.set_device_index(1)
 
-            x = torch.randn(2, 3, device="openreg")
+            x = torch.randn(2, 3, device=self.backend)
             self.assertEqual(x.device.index, 1)
 
-            y = torch.randn(3, 3, device="openreg")
+            y = torch.randn(3, 3, device=self.backend)
             self.assertEqual(y.device.index, 1)
         finally:
             # reset default device index
@@ -100,12 +106,12 @@ class TestDevice(TestCase):
     @skipIfWindows(msg="Fork not available on Windows")
     def test_device_poison_fork(self):
         # First, initialize in the parent process
-        torch.openreg.init()
+        self.torch_dev.init()
 
         def child(q):
             try:
                 # Second, try to initialize in the child process
-                torch.openreg.init()
+                self.torch_dev.init()
             except Exception as e:
                 q.put(e)
 

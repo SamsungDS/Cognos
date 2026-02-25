@@ -15,6 +15,9 @@ from torch.testing._internal.common_utils import (
 
 
 class TestAutograd(TestCase):
+    # class scope test settings for switching backend easily
+    # example: "spel", "cuda", "cpu", etc. 
+    backend = "spel"
     # Support MPS and Windows platform later and fix torchdynamo issue
     @skipIfMPS
     @skipIfWindows()
@@ -22,7 +25,7 @@ class TestAutograd(TestCase):
     def test_autograd_init(self):
         """Test autograd initialization and thread creation"""
         # Make sure autograd is initialized
-        torch.ones(2, requires_grad=True, device="openreg").sum().backward()
+        torch.ones(2, requires_grad=True, device=self.backend).sum().backward()
 
         pid = os.getpid()
         task_path = f"/proc/{pid}/task"
@@ -39,9 +42,9 @@ class TestAutograd(TestCase):
             self.assertIn(f"pt_autograd_{i}", all_thread_names)
 
     def test_autograd_backward(self):
-        """Test backward propagation on openreg device"""
-        x = torch.randn(2, 3, device="openreg", requires_grad=True)
-        y = torch.randn(3, 2, device="openreg", requires_grad=True)
+        """Test backward propagation on spel device"""
+        x = torch.randn(2, 3, device=self.backend, requires_grad=True)
+        y = torch.randn(3, 2, device=self.backend, requires_grad=True)
         z = torch.mm(x, y)
         loss = z.sum()
         loss.backward()
@@ -53,7 +56,7 @@ class TestAutograd(TestCase):
 
     def test_autograd_grad_fn(self):
         """Test gradient function tracking"""
-        x = torch.randn(2, 3, device="openreg", requires_grad=True)
+        x = torch.randn(2, 3, device=self.backend, requires_grad=True)
         y = x * 2
         z = y.sum()
 
@@ -65,7 +68,7 @@ class TestAutograd(TestCase):
 
     def test_autograd_no_grad(self):
         """Test no_grad context manager"""
-        x = torch.randn(2, 3, device="openreg", requires_grad=True)
+        x = torch.randn(2, 3, device=self.backend, requires_grad=True)
 
         with torch.no_grad():
             y = x * 2
@@ -78,7 +81,7 @@ class TestAutograd(TestCase):
 
     def test_autograd_detach(self):
         """Test tensor detach"""
-        x = torch.randn(2, 3, device="openreg", requires_grad=True)
+        x = torch.randn(2, 3, device=self.backend, requires_grad=True)
         y = x.detach()
 
         self.assertFalse(y.requires_grad)
@@ -89,7 +92,7 @@ class TestAutograd(TestCase):
 
     def test_autograd_retain_grad(self):
         """Test retain_grad for intermediate tensors"""
-        x = torch.randn(2, 3, device="openreg", requires_grad=True)
+        x = torch.randn(2, 3, device=self.backend, requires_grad=True)
         y = x * 2
         y.retain_grad()
         z = y.sum()
@@ -100,7 +103,7 @@ class TestAutograd(TestCase):
 
     def test_autograd_multiple_backward(self):
         """Test multiple backward passes"""
-        x = torch.randn(2, 3, device="openreg", requires_grad=True)
+        x = torch.randn(2, 3, device=self.backend, requires_grad=True)
         y = x.sum()
 
         y.backward(retain_graph=True)
@@ -115,7 +118,7 @@ class TestAutograd(TestCase):
     def test_autograd_cross_device(self):
         """Test autograd with cross-device operations"""
         x = torch.randn(2, 3, requires_grad=True)
-        y = x.to("openreg")
+        y = x.to(self.backend)
         z = y.sum()
         z.backward()
 

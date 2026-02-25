@@ -11,7 +11,7 @@ endif()
 
 add_library(${LIBRARY_NAME} SHARED ${SOURCE_FILES})
 
-target_link_libraries(${LIBRARY_NAME} PRIVATE torch_python_library torch_openreg)
+target_link_libraries(${LIBRARY_NAME} PRIVATE torch_python_library torch_spel)
 
 if(WIN32)
     find_package(Python3 COMPONENTS Interpreter Development REQUIRED)
