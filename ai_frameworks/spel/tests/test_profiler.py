@@ -4,6 +4,7 @@ import json
 import tempfile
 
 import torch
+import torch_spel
 import torch.nn as nn
 from torch.autograd.profiler import profile as autograd_profile
 from torch.profiler import record_function

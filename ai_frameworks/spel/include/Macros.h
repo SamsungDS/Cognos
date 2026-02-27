@@ -1,7 +1,7 @@
 #pragma once
 
 #ifdef _WIN32
-#define OPENREG_EXPORT __declspec(dllexport)
+#define SPEL_EXPORT __declspec(dllexport)
 #else
-#define OPENREG_EXPORT __attribute__((visibility("default")))
+#define SPEL_EXPORT __attribute__((visibility("default")))
 #endif

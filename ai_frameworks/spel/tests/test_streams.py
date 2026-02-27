@@ -8,6 +8,7 @@ class TestStream(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel" & torch.spel, "cuda" & torch.cuda, etc. 
     backend = "spel"
+    import torch_spel
     import torch.spel as torch_dev
     @skipIfTorchDynamo()
     def test_stream_create(self):

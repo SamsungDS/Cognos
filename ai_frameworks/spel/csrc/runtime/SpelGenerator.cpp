@@ -1,17 +1,17 @@
-#include "OpenRegGenerator.h"
+#include "SpelGenerator.h"
 
 // Default, global generators, one per device.
 static std::vector<at::Generator> default_generators;
 
-namespace c10::openreg {
+namespace c10::spel {
 
-// LITERALINCLUDE START: OPENREG GET DEFAULT GENERATOR IMPL
-const at::Generator& getDefaultOpenRegGenerator(c10::DeviceIndex device_index) {
+// LITERALINCLUDE START: SPEL GET DEFAULT GENERATOR IMPL
+const at::Generator& getDefaultSpelGenerator(c10::DeviceIndex device_index) {
   static bool flag [[maybe_unused]] = []() {
     auto deivce_nums = device_count();
     default_generators.resize(deivce_nums);
     for (auto i = 0; i < deivce_nums; i++) {
-      default_generators[i] = at::make_generator<OpenRegGeneratorImpl>(i);
+      default_generators[i] = at::make_generator<SpelGeneratorImpl>(i);
       default_generators[i].seed();
     }
     return true;
@@ -25,6 +25,6 @@ const at::Generator& getDefaultOpenRegGenerator(c10::DeviceIndex device_index) {
   }
   return default_generators[idx];
 }
-// LITERALINCLUDE END: OPENREG GET DEFAULT GENERATOR IMPL
+// LITERALINCLUDE END: SPEL GET DEFAULT GENERATOR IMPL
 
-} // namespace c10::openreg
+} // namespace c10::spel

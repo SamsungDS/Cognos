@@ -12,8 +12,9 @@ from torch.testing._internal.common_utils import run_tests, skipIfTorchDynamo, T
 class TestDeviceAllocator(TestCase):
     """Test cases for DeviceAllocator functionality."""
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc. 
     backend = "spel"
+    import torch.spel as torch_dev
 
     def setUp(self):
         """Reset memory state before each test."""
@@ -22,8 +23,14 @@ class TestDeviceAllocator(TestCase):
         # Note: We can't directly reset allocator stats without C++ API,
         # but we can ensure tensors are properly released
 
+    def test_allocator(self):
+        """tests for pytorch's device allocator."""
+        self.assertEqual(self.torch_dev.is_initialized(), True)
+
     def test_basic_allocation(self):
         """Test basic memory allocation with various sizes."""
+        # Zero byte allocation
+        self.assertEqual(torch.empty(0, device=self.backend).data_ptr(), 0)
         # Small allocation
         x = torch.empty(100, device=self.backend)
         self.assertEqual(x.device.type, self.backend)

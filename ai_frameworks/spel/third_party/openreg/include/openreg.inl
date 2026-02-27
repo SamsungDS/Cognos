@@ -7,12 +7,12 @@
 #include <utility>
 
 namespace openreg {
-OPENREG_EXPORT orError_t
+SPEL_EXPORT orError_t
 addTaskToStream(orStream* stream, std::function<void()> task);
 }
 
 template <typename Func, typename... Args>
-OPENREG_EXPORT inline orError_t orLaunchKernel(
+SPEL_EXPORT inline orError_t orLaunchKernel(
     orStream* stream,
     Func&& kernel_func,
     Args&&... args) {

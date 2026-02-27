@@ -1,4 +1,4 @@
-#include "OpenRegException.h"
+#include "SpelException.h"
 
 void orCheckFail(
     const char* func,

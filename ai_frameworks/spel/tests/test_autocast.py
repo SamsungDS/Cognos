@@ -46,8 +46,8 @@ class TestAutocast(TestCase):
 
     def test_autocast_default_dtype(self):
         """Test default autocast dtype"""
-        openreg_fast_dtype = torch.get_autocast_dtype(device_type=self.backend)
-        self.assertEqual(openreg_fast_dtype, torch.half)
+        spel_fast_dtype = torch.get_autocast_dtype(device_type=self.backend)
+        self.assertEqual(spel_fast_dtype, torch.half)
 
     def test_autocast_set_dtype(self):
         """Test setting autocast dtype"""

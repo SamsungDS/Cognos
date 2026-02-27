@@ -2,34 +2,38 @@
 
 #include <include/openreg.h>
 
-#include "OpenRegException.h"
-#include "OpenRegFunctions.h"
+#include "SpelException.h"
+#include "SpelFunctions.h"
 
 #include <c10/core/DeviceGuard.h>
 #include <c10/core/Stream.h>
 #include <c10/util/Exception.h>
 
-namespace c10::openreg {
+namespace c10::spel {
 
-// Derive compile-time priority count from shared openreg backend constant.
+// Derive compile-time priority count from shared spel backend constant.
 static constexpr int max_compile_time_stream_priorities = 2;
 
-class OpenRegStream {
+class SpelStream {
  public:
   enum Unchecked { UNCHECKED };
 
-  explicit OpenRegStream(Stream stream) : stream_(stream) {
+  explicit SpelStream(Stream stream) : stream_(stream) {
     TORCH_CHECK(stream_.device_type() == DeviceType::PrivateUse1);
   }
 
-  explicit OpenRegStream(Unchecked, Stream stream) : stream_(stream) {}
+  explicit SpelStream(Unchecked, Stream stream) : stream_(stream) {}
 
-  bool operator==(const OpenRegStream& other) const noexcept {
-    return unwrap() == other.unwrap();
+  friend bool operator==(const SpelStream& l, const SpelStream& r) {
+    return l.unwrap() == r.unwrap();
   }
 
-  bool operator!=(const OpenRegStream& other) const noexcept {
-    return unwrap() != other.unwrap();
+  friend bool operator!=(const SpelStream& l, const SpelStream& r) {
+    return l.unwrap() != r.unwrap();
+  }
+
+  friend std::ostream& operator<<(std::ostream& stream, const SpelStream& s) {
+    return stream << s.unwrap();
   }
 
   operator orStream_t() const {
@@ -68,13 +72,13 @@ class OpenRegStream {
 
   void synchronize() const {
     DeviceGuard guard{stream_.device()};
-    OPENREG_CHECK(orStreamSynchronize(stream()));
+    SPEL_CHECK(orStreamSynchronize(stream()));
   }
 
   int priority() const {
     DeviceGuard guard{stream_.device()};
     int priority = 0;
-    OPENREG_CHECK(orStreamGetPriority(stream(), &priority));
+    SPEL_CHECK(orStreamGetPriority(stream(), &priority));
     return priority;
   }
 
@@ -88,11 +92,11 @@ class OpenRegStream {
     return stream_.pack3();
   }
 
-  static OpenRegStream unpack3(
+  static SpelStream unpack3(
       StreamId stream_id,
       DeviceIndex device_index,
       DeviceType device_type) {
-    return OpenRegStream(Stream::unpack3(stream_id, device_index, device_type));
+    return SpelStream(Stream::unpack3(stream_id, device_index, device_type));
   }
 
  private:
@@ -105,7 +109,7 @@ class OpenRegStream {
  * You can request a stream from the highest priority pool by setting
  * isHighPriority to true for a specific device.
  */
-OPENREG_EXPORT OpenRegStream
+SPEL_EXPORT SpelStream
 getStreamFromPool(const bool isHighPriority = false, DeviceIndex device = -1);
 
 /*
@@ -114,49 +118,49 @@ getStreamFromPool(const bool isHighPriority = false, DeviceIndex device = -1);
  * You can request a stream by setting a priority value for a specific device.
  * The priority number lower, the priority higher.
  */
-OPENREG_EXPORT OpenRegStream
+SPEL_EXPORT SpelStream
 getStreamFromPool(const int priority, DeviceIndex device = -1);
 
 /*
- * Get a OpenRegStream from a externally allocated one.
+ * Get a SpelStream from a externally allocated one.
  *
  * This is mainly for interoperability with different libraries where we
  * want to operate on a non-torch allocated stream for data exchange or similar
  * purposes
  */
-OPENREG_EXPORT OpenRegStream
+SPEL_EXPORT SpelStream
 getStreamFromExternal(orStream_t ext_stream, DeviceIndex device_index);
 
 /*
- * Get the default OpenReg stream, for the passed OpenReg device, or for the
+ * Get the default Spel stream, for the passed Spel device, or for the
  * current device if no device index is passed.
  */
-OPENREG_EXPORT OpenRegStream
-getDefaultOpenRegStream(DeviceIndex device_index = -1);
+SPEL_EXPORT SpelStream
+getDefaultSpelStream(DeviceIndex device_index = -1);
 
 /*
- * Get the current OpenReg stream, for the passed OpenReg device, or for the
+ * Get the current Spel stream, for the passed Spel device, or for the
  * current device if no device index is passed.
  */
-OPENREG_EXPORT OpenRegStream
-getCurrentOpenRegStream(DeviceIndex device_index = -1);
+SPEL_EXPORT SpelStream
+getCurrentSpelStream(DeviceIndex device_index = -1);
 
 /*
  * Set the current stream on the device of the passed in stream to be the passed
  * in stream.
  */
-OPENREG_EXPORT void setCurrentOpenRegStream(OpenRegStream stream);
+SPEL_EXPORT void setCurrentSpelStream(SpelStream stream);
 
-OPENREG_EXPORT std::ostream& operator<<(
+SPEL_EXPORT std::ostream& operator<<(
     std::ostream& stream,
-    const OpenRegStream& s);
+    const SpelStream& s);
 
-} // namespace c10::openreg
+} // namespace c10::spel
 
 namespace std {
 template <>
-struct hash<c10::openreg::OpenRegStream> {
-  size_t operator()(c10::openreg::OpenRegStream s) const noexcept {
+struct hash<c10::spel::SpelStream> {
+  size_t operator()(c10::spel::SpelStream s) const noexcept {
     return std::hash<c10::Stream>{}(s.unwrap());
   }
 };

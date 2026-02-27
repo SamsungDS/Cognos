@@ -65,7 +65,7 @@ def _lazy_init():
         return
     if _is_in_bad_fork():
         raise RuntimeError(
-            "Cannot re-initialize OpenReg in forked subprocess. To use OpenReg with "
+            "Cannot re-initialize Spel in forked subprocess. To use Spel with "
             "multiprocessing, you must use the 'spawn' start method"
         )
     torch_spel._C._init()

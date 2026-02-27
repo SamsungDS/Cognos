@@ -161,6 +161,7 @@ class TestTensorType(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel" & torch.spel, "cuda" & torch.cuda, etc. 
     backend = "spel"
+    import torch_spel
     import torch.spel as torch_dev
     def test_backend_tensor_type(self):
         """Test tensor type string representation for different dtypes"""

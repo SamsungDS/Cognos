@@ -4,6 +4,7 @@ import pytest
 import multiprocessing
 
 import torch
+import torch_spel
 from torch.testing._internal.common_dtype import get_all_dtypes
 from torch.testing._internal.common_utils import run_tests, skipIfWindows, TestCase
 
@@ -12,7 +13,6 @@ class TestDevice(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel" & torch.spel, "cuda" & torch.cuda, etc. 
     backend = "spel"
-    import torch_spel
     import torch.spel as torch_dev
     def test_device_count(self):
         """Test device count query"""
@@ -127,8 +127,8 @@ class TestDevice(TestCase):
         with self.assertRaisesRegex(
             RuntimeError,
             (
-                "Cannot re-initialize OpenReg in forked subprocess. "
-                "To use OpenReg with multiprocessing, you must use the 'spawn' start method"
+                "Cannot re-initialize Spel in forked subprocess. "
+                "To use Spel with multiprocessing, you must use the 'spawn' start method"
             ),
         ):
             raise exc

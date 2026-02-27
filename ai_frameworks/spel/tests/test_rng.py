@@ -10,6 +10,7 @@ class TestRNG(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel" & torch.spel, "cuda" & torch.cuda, etc. 
     backend = "spel"
+    import torch_spel
     import torch.spel as torch_dev
     def test_generator(self):
         """Test generator creation on device backend """
