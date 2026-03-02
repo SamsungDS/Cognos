@@ -6,8 +6,9 @@ from torch.testing._internal.common_utils import run_tests, TestCase
 
 class TestAutocast(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     def test_autocast_with_unsupported_type(self):
         """Test autocast with unsupported dtype (float32)"""
         with self.assertWarnsRegex(
@@ -157,9 +158,7 @@ class TestAutocast(TestCase):
 
     def test_autocast_disable(self):
         """Test disabling autocast"""
-        with torch.amp.autocast(
-            device_type=self.backend, dtype=torch.float16, enabled=False
-        ):
+        with torch.amp.autocast(device_type=self.backend, dtype=torch.float16, enabled=False):
             x = torch.randn(2, 3, device=self.backend, dtype=torch.float32)
             y = torch.randn(3, 3, device=self.backend, dtype=torch.float32)
             result = torch.mm(x, y)
@@ -168,9 +167,7 @@ class TestAutocast(TestCase):
 
     def test_autocast_cache_enabled(self):
         """Test autocast caching"""
-        with torch.amp.autocast(
-            device_type=self.backend, dtype=torch.float16, cache_enabled=True
-        ):
+        with torch.amp.autocast(device_type=self.backend, dtype=torch.float16, cache_enabled=True):
             x = torch.randn(2, 3, device=self.backend)
             y = torch.randn(3, 3, device=self.backend)
             result1 = torch.mm(x, y)

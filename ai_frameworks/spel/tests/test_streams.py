@@ -6,10 +6,11 @@ from torch.testing._internal.common_utils import run_tests, skipIfTorchDynamo, T
 
 class TestStream(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc. 
+    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc.
     backend = "spel"
     import torch_spel
     import torch.spel as torch_dev
+
     @skipIfTorchDynamo()
     def test_stream_create(self):
         """Test stream creation with different methods"""
@@ -79,9 +80,7 @@ class TestStream(TestCase):
     def test_stream_repr(self):
         """Test stream string representation"""
         stream = torch.Stream(device="{}:1".format(self.backend))
-        self.assertTrue(
-            "torch.Stream device_type={}, device_index=1".format(self.backend) in repr(stream)
-        )
+        self.assertTrue("torch.Stream device_type={}, device_index=1".format(self.backend) in repr(stream))
 
     @skipIfTorchDynamo()
     def test_stream_wait_stream(self):

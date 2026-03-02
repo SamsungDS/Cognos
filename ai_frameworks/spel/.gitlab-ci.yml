@@ -21,6 +21,12 @@ include:
   - project: org/tools
     ref: main
     file: .config/ci/gitlab/coverage.yml
+  - project: org/tools
+    ref: main
+    file: .config/ci/gitlab/clang-format.yml
+  - project: org/tools
+    ref: main
+    file: .config/ci/gitlab/pycodestyle.yml
 
 variables:
   REPORT_DIR: build/reports

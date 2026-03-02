@@ -9,8 +9,9 @@ from torch.testing._internal.common_utils import run_tests, skipIfTorchDynamo, T
 
 class TestBackendModule(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     def test_backend_module_name(self):
         """Test backend module name query and renaming"""
         self.assertEqual(torch._C._get_privateuse1_backend_name(), self.backend)
@@ -34,9 +35,7 @@ class TestBackendModule(TestCase):
         """Test backend module function access"""
         with self.assertRaisesRegex(RuntimeError, "Try to call torch.spel"):
             torch.utils.backend_registration._get_custom_mod_func("func_name_")
-        self.assertTrue(
-            torch.utils.backend_registration._get_custom_mod_func("device_count")() == 2
-        )
+        self.assertTrue(torch.utils.backend_registration._get_custom_mod_func("device_count")() == 2)
 
     def test_backend_module_function_error_handling(self):
         """Test error handling for backend module functions"""
@@ -45,16 +44,15 @@ class TestBackendModule(TestCase):
             torch.utils.backend_registration._get_custom_mod_func("non_existent_func")
 
         # Test valid function
-        device_count = torch.utils.backend_registration._get_custom_mod_func(
-            "device_count"
-        )
+        device_count = torch.utils.backend_registration._get_custom_mod_func("device_count")
         self.assertIsNotNone(device_count)
 
 
 class TestBackendProperty(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     def test_backend_generate_methods(self):
         """Test backend method generation"""
         with self.assertRaisesRegex(RuntimeError, "The custom device module of"):
@@ -77,7 +75,7 @@ class TestBackendProperty(TestCase):
 
         y = eval("x.{}(torch.device(self.backend))".format(self.backend))
         self.assertTrue(eval("y.is_{}".format(self.backend)))
-        z = eval("x.{d}(torch.device(\"{d}:0\"))".format(d=self.backend))
+        z = eval('x.{d}(torch.device("{d}:0"))'.format(d=self.backend))
         self.assertTrue(eval("z.is_{}".format(self.backend)))
         n = eval("x.{}(0)".format(self.backend))
         self.assertTrue(eval("n.is_{}".format(self.backend)))
@@ -153,16 +151,17 @@ class TestBackendProperty(TestCase):
         self.assertTrue(eval("y1.is_{}".format(self.backend)))
         self.assertEqual(y1.device.index, 1)
 
-        y_none = eval("x.{d}(torch.device(\"{d}\"))".format(d=self.backend))
+        y_none = eval('x.{d}(torch.device("{d}"))'.format(d=self.backend))
         self.assertTrue(eval("y_none.is_{}".format(self.backend)))
 
 
 class TestTensorType(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc. 
+    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc.
     backend = "spel"
     import torch_spel
     import torch.spel as torch_dev
+
     def test_backend_tensor_type(self):
         """Test tensor type string representation for different dtypes"""
         dtypes_map = {

@@ -29,8 +29,9 @@ class SimpleModel(nn.Module):
 
 class TestProfiler(TestCase):
     """Test PyTorch profiler integration with OpenReg backend."""
+
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
 
     @skipIfTorchDynamo()
@@ -242,9 +243,7 @@ class TestProfiler(TestCase):
 
         events = prof.function_events
         # Check that operations have non-zero duration
-        compute_events = [
-            e for e in events if "aten::mm" in e.name or "aten::matmul" in e.name
-        ]
+        compute_events = [e for e in events if "aten::mm" in e.name or "aten::matmul" in e.name]
         if compute_events:
             total_time = sum(e.cpu_time_total for e in compute_events)
             self.assertGreater(total_time, 0)
@@ -273,16 +272,15 @@ class TestProfiler(TestCase):
         event_names = [e.name for e in events]
 
         # Check for forward and backward operations
-        self.assertTrue(
-            any("aten::mm" in name or "aten::matmul" in name for name in event_names)
-        )
+        self.assertTrue(any("aten::mm" in name or "aten::matmul" in name for name in event_names))
         self.assertTrue(any("backward" in name.lower() for name in event_names))
 
 
 class TestProfilerEdgeCases(TestCase):
     """Test edge cases and error conditions for profiler."""
+
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
 
     @skipIfTorchDynamo()
@@ -326,8 +324,9 @@ class TestProfilerEdgeCases(TestCase):
 
 class TestProfilerMultiDevice(TestCase):
     """Test profiler with multiple OpenReg devices if available."""
+
     # class scope test settings for switching backend easily
-    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc. 
+    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc.
     backend = "spel"
     import torch.spel as torch_dev
 
@@ -365,8 +364,9 @@ class TestProfilerMultiDevice(TestCase):
 
 class TestProfilerIntegration(TestCase):
     """Integration tests for profiler with realistic PyTorch workflows."""
+
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
 
     @skipIfTorchDynamo()
@@ -383,12 +383,7 @@ class TestProfilerIntegration(TestCase):
 
         # Check for linear and relu operations
         event_names = [e.name for e in events]
-        self.assertTrue(
-            any(
-                "linear" in name.lower() or "addmm" in name.lower()
-                for name in event_names
-            )
-        )
+        self.assertTrue(any("linear" in name.lower() or "addmm" in name.lower() for name in event_names))
 
     @skipIfTorchDynamo()
     def test_profiler_with_training_step(self):
@@ -462,9 +457,7 @@ class TestProfilerIntegration(TestCase):
         self.assertGreater(len(table), 0)
 
         # Table should contain operation names
-        self.assertTrue(
-            any(keyword in table.lower() for keyword in ["linear", "addmm", "relu"])
-        )
+        self.assertTrue(any(keyword in table.lower() for keyword in ["linear", "addmm", "relu"]))
 
     @skipIfTorchDynamo()
     def test_profiler_with_inference(self):
@@ -537,8 +530,9 @@ class TestProfilerIntegration(TestCase):
 
 class TestProfilerPerformance(TestCase):
     """Performance-related profiler tests."""
+
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
 
     @skipIfTorchDynamo()

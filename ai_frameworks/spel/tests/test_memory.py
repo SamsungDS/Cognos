@@ -11,8 +11,9 @@ from torch.testing._internal.common_utils import run_tests, skipIfTorchDynamo, T
 
 class TestDeviceAllocator(TestCase):
     """Test cases for DeviceAllocator functionality."""
+
     # class scope test settings for switching backend easily
-    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc. 
+    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc.
     backend = "spel"
     import torch.spel as torch_dev
 
@@ -154,9 +155,7 @@ class TestDeviceAllocator(TestCase):
         self.assertTrue(x.is_contiguous(memory_format=torch.channels_last))
 
         # Contiguous format (default)
-        y = torch.empty(
-            2, 3, 4, 4, device=self.backend, memory_format=torch.contiguous_format
-        )
+        y = torch.empty(2, 3, 4, 4, device=self.backend, memory_format=torch.contiguous_format)
         self.assertEqual(y.device.type, self.backend)
         self.assertTrue(y.is_contiguous())
 
@@ -215,8 +214,9 @@ class TestDeviceAllocator(TestCase):
 
 class TestMemoryLeaks(TestCase):
     """Test cases for detecting memory leaks in DeviceAllocator."""
+
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
 
     def setUp(self):
@@ -402,7 +402,7 @@ class TestMemoryLeaks(TestCase):
 
 class TestPinMemory(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
 
     @skipIfTorchDynamo("unsupported aten.is_pinned.default")
@@ -461,16 +461,15 @@ class TestPinMemory(TestCase):
         pinned_tensor = tensor.pin_memory()
 
         # Create another tensor sharing the same storage
-        shared_tensor = torch.tensor((), dtype=torch.float32).set_(
-            pinned_tensor.storage()
-        )
+        shared_tensor = torch.tensor((), dtype=torch.float32).set_(pinned_tensor.storage())
         self.assertTrue(shared_tensor.is_pinned())
 
 
 class TestMultiDeviceAllocation(TestCase):
     """Test basic multi-device allocation functionality."""
+
     # class scope test settings for switching backend easily
-    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc. 
+    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc.
     backend = "spel"
     import torch.spel as torch_dev
 
@@ -516,9 +515,7 @@ class TestMultiDeviceAllocation(TestCase):
         # Pointers should be different
         ptrs_dev0 = {t.data_ptr() for t in tensors_dev0}
         ptrs_dev1 = {t.data_ptr() for t in tensors_dev1}
-        self.assertEqual(
-            len(ptrs_dev0 & ptrs_dev1), 0, "Devices should not share pointers"
-        )
+        self.assertEqual(len(ptrs_dev0 & ptrs_dev1), 0, "Devices should not share pointers")
 
     def test_alternating_device_allocations(self):
         """Test alternating allocations between devices."""
@@ -537,8 +534,9 @@ class TestMultiDeviceAllocation(TestCase):
 
 class TestCrossDeviceOperations(TestCase):
     """Test cross-device tensor operations."""
+
     # class scope test settings for switching backend easily
-    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc. 
+    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc.
     backend = "spel"
     import torch.spel as torch_dev
 

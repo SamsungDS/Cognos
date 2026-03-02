@@ -2,6 +2,7 @@ import sys
 
 import torch
 
+import torch_spel.spel
 
 if sys.platform == "win32":
     from ._utils import _load_dll_libraries
@@ -11,6 +12,7 @@ if sys.platform == "win32":
 
 _initialized = False
 
+
 def _initialize():
     global _initialized
     if _initialized:
@@ -19,9 +21,7 @@ def _initialize():
     torch.utils.rename_privateuse1_backend("spel")
     torch._register_device_module("spel", torch_spel.spel)
     torch.utils.generate_methods_for_privateuse1_backend(for_storage=True)
-    
-import torch_spel._C  # type: ignore[misc]
-import torch_spel.spel
+
 
 _initialize()
 

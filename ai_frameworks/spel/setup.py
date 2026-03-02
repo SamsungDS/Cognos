@@ -9,7 +9,6 @@ from distutils.command.clean import clean
 
 from setuptools import Extension, find_packages, setup
 
-
 # Env Variables
 IS_DARWIN = platform.system() == "Darwin"
 IS_WINDOWS = platform.system() == "Windows"
@@ -17,6 +16,7 @@ IS_WINDOWS = platform.system() == "Windows"
 BASE_DIR = os.path.dirname(os.path.realpath(__file__))
 RUN_BUILD_DEPS = any(arg in {"clean", "dist_info"} for arg in sys.argv)
 CMAKE_OPTIONS = os.environ.get("CMAKE_OPTIONS", "")
+
 
 def make_relative_rpath_args(path):
     if IS_DARWIN:
@@ -32,7 +32,8 @@ def get_pytorch_dir():
 
     # We must do this for two reasons:
     # We only need to get the PyTorch installation directory, so whether the accelerator is loaded or not is irrelevant
-    # If the accelerator has been previously built and not uninstalled, importing torch will cause a circular import error
+    # If the accelerator has been previously built and not uninstalled,
+    # importing torch will cause a circular import error
     os.environ["TORCH_DEVICE_BACKEND_AUTOLOAD"] = "0"
     import torch
 
@@ -44,16 +45,13 @@ def build_deps():
     os.makedirs(build_dir, exist_ok=True)
 
     cmake_args = [
-        "-DCMAKE_INSTALL_PREFIX="
-        + os.path.realpath(os.path.join(BASE_DIR, "torch_spel")),
+        "-DCMAKE_INSTALL_PREFIX=" + os.path.realpath(os.path.join(BASE_DIR, "torch_spel")),
         "-DPYTHON_INCLUDE_DIR=" + sysconfig.get_paths().get("include"),
         "-DPYTORCH_INSTALL_DIR=" + get_pytorch_dir(),
-        CMAKE_OPTIONS
+        CMAKE_OPTIONS,
     ]
 
-    subprocess.check_call(
-        ["cmake", BASE_DIR] + cmake_args, cwd=build_dir, env=os.environ
-    )
+    subprocess.check_call(["cmake", BASE_DIR] + cmake_args, cwd=build_dir, env=os.environ)
 
     build_args = [
         "--build",
@@ -94,9 +92,7 @@ def main():
     if IS_WINDOWS:
         # /NODEFAULTLIB makes sure we only link to DLL runtime
         # and matches the flags set for protobuf and ONNX
-        extra_link_args: list[str] = ["/NODEFAULTLIB:LIBCMT.LIB"] + [
-            *make_relative_rpath_args("lib")
-        ]
+        extra_link_args: list[str] = ["/NODEFAULTLIB:LIBCMT.LIB"] + [*make_relative_rpath_args("lib")]
         # /MD links against DLL runtime
         # and matches the flags set for protobuf and ONNX
         # /EHsc is about standard C++ exception handling
@@ -113,11 +109,7 @@ def main():
             "-fno-strict-aliasing",
         ]
         if "-DWITH_COVERAGE=ON" in CMAKE_OPTIONS:
-            coverage_args = [
-                "-O0",
-                "-g",
-                "--coverage"
-            ]
+            coverage_args = ["-O0", "-g", "--coverage"]
             extra_compile_args += coverage_args
             extra_link_args += ["--coverage"]
 

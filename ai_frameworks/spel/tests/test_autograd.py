@@ -16,8 +16,9 @@ from torch.testing._internal.common_utils import (
 
 class TestAutograd(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     # Support MPS and Windows platform later and fix torchdynamo issue
     @skipIfMPS
     @skipIfWindows()

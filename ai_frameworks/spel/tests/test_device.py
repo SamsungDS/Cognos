@@ -11,9 +11,10 @@ from torch.testing._internal.common_utils import run_tests, skipIfWindows, TestC
 
 class TestDevice(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc. 
+    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc.
     backend = "spel"
     import torch.spel as torch_dev
+
     def test_device_count(self):
         """Test device count query"""
         count = torch.accelerator.device_count()

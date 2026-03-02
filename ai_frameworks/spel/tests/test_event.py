@@ -6,8 +6,9 @@ from torch.testing._internal.common_utils import run_tests, skipIfTorchDynamo, T
 
 class TestEvent(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     @skipIfTorchDynamo()
     def test_event_create(self):
         """Test event creation with different methods"""

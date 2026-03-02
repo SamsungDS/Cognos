@@ -10,14 +10,12 @@ from torch.testing._internal.common_nn import NNTestCase
 from torch.testing._internal.common_utils import run_tests, skipIfTorchDynamo, TestCase
 
 
-SDPAShape = collections.namedtuple(
-    "Sdpa_Shape", ["batch", "num_heads", "seq_len", "head_dim"]
-)
+SDPAShape = collections.namedtuple("Sdpa_Shape", ["batch", "num_heads", "seq_len", "head_dim"])
 
 
 class TestFactory(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
 
     def test_empty(self):
@@ -52,8 +50,9 @@ class TestFactory(TestCase):
 
 class TestCopy(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     def test_copy_same_device(self):
         """Test copy operation on same device"""
         a = torch.ones(10, device=self.backend).clone()
@@ -73,8 +72,9 @@ class TestCopy(TestCase):
 
 class TestOps(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     def test_masked_select(self):
         """Test masked_select operation"""
         tensor_cpu = torch.randn(10)
@@ -115,8 +115,9 @@ class TestOps(TestCase):
 
 class TestSTUB(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     def test_backend_dispatchstub(self):
         """Test backend dispatch stub for abs operation"""
         x_cpu = torch.randn(2, 2, 3, dtype=torch.float32, device="cpu")
@@ -142,8 +143,9 @@ class TestSTUB(TestCase):
 
 class TestQuantization(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     def test_quantize(self):
         """Test quantization per tensor"""
         x = torch.randn(3, 4, 5, dtype=torch.float32, device=self.backend)
@@ -154,8 +156,9 @@ class TestQuantization(TestCase):
 
 class TestAutogradFunction(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     def test_compile_autograd_function_returns_self(self):
         """Test compiled autograd function that returns self"""
         in_ref = torch.randn(4, device=self.backend, requires_grad=True)
@@ -190,8 +193,9 @@ class TestAutogradFunction(TestCase):
 
 class TestFallback(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     def test_scalar_type_fallback(self):
         """Test scalar type fallback to CPU"""
         x_cpu = torch.Tensor([[0, 0, 0, 1, 1, 2], [0, 1, 2, 1, 2, 2]]).to(torch.int64)
@@ -238,8 +242,9 @@ class TestFallback(TestCase):
 
 class TestSDPA(NNTestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     @skipIfTorchDynamo()
     def test_fused_sdp_choice_privateuseone(self):
         """Test fused SDP choice for privateuse1 backend"""
@@ -250,10 +255,7 @@ class TestSDPA(NNTestCase):
         q_privateuse1 = q_cpu.to(self.backend)
         k_privateuse1 = k_cpu.to(self.backend)
         v_privateuse1 = v_cpu.to(self.backend)
-        assert (
-            torch._fused_sdp_choice(q_privateuse1, k_privateuse1, v_privateuse1)
-            == SDPBackend.OVERRIDEABLE.value
-        )
+        assert torch._fused_sdp_choice(q_privateuse1, k_privateuse1, v_privateuse1) == SDPBackend.OVERRIDEABLE.value
 
     def test_scaled_dot_product_fused_attention_overrideable(self):
         """Test scaled dot product fused attention overrideable forward"""
@@ -271,9 +273,7 @@ class TestSDPA(NNTestCase):
     def test_scaled_dot_product_fused_attention_overrideable_backward(self):
         """Test scaled dot product fused attention overrideable backward"""
         batch_size, seq_len, num_heads, head_dim = 4, 256, 2, 128
-        make_tensor = functools.partial(
-            torch.rand, device="cpu", dtype=torch.float16, requires_grad=True
-        )
+        make_tensor = functools.partial(torch.rand, device="cpu", dtype=torch.float16, requires_grad=True)
         shape = (batch_size, num_heads, seq_len, head_dim)
         q_cpu, k_cpu, v_cpu = make_tensor(shape), make_tensor(shape), make_tensor(shape)
         attn_mask = make_tensor((batch_size, num_heads, seq_len, seq_len))
@@ -295,9 +295,7 @@ class TestSDPA(NNTestCase):
             q_privateuse1, k_privateuse1, v_privateuse1, attn_bias=attn_mask_privateuse1
         )
 
-        rand_upward = torch.rand(
-            shape, device="cpu", dtype=torch.float16, requires_grad=False
-        )
+        rand_upward = torch.rand(shape, device="cpu", dtype=torch.float16, requires_grad=False)
         rand_upward_privateuse1 = rand_upward.to(self.backend)
         grad_input_mask = [True, True, True, True]
         _grad_q, _grad_k, _grad_v, _grad_attn_mask = (
@@ -324,17 +322,16 @@ class TestSDPA(NNTestCase):
 
 class TestFactoryExtended(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     def test_empty_with_memory_format(self):
         """Test empty tensor creation with memory format"""
         x = torch.empty(1, 2, 3, 4, device=self.backend, memory_format=torch.channels_last)
         self.assertEqual(x.device.type, self.backend)
         self.assertEqual(x.shape, torch.Size([1, 2, 3, 4]))
 
-        x = torch.empty(
-            2, 3, 4, device=self.backend, memory_format=torch.contiguous_format
-        )
+        x = torch.empty(2, 3, 4, device=self.backend, memory_format=torch.contiguous_format)
         self.assertEqual(x.device.type, self.backend)
         self.assertTrue(x.is_contiguous())
 
@@ -378,8 +375,9 @@ class TestFactoryExtended(TestCase):
 
 class TestCopyExtended(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     def test_copy_different_dtypes(self):
         """Test copy with different dtypes"""
         x = torch.randn(3, 4, dtype=torch.float32, device=self.backend)
@@ -406,8 +404,9 @@ class TestCopyExtended(TestCase):
 
 class TestOpsExtended(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     def test_view(self):
         """Test tensor view operation"""
         x = torch.randn(2, 3, 4, device=self.backend)
@@ -454,8 +453,9 @@ class TestOpsExtended(TestCase):
 
 class TestSTUBExtended(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     def test_abs_contiguous(self):
         """Test abs operation with contiguous tensor"""
         x = torch.randn(2, 3, dtype=torch.float32, device=self.backend)
@@ -493,8 +493,9 @@ class TestSTUBExtended(TestCase):
 @unittest.skip("Skipping all quantization tests")
 class TestQuantizationExtended(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     def test_quantize_per_tensor_different_scales(self):
         """Test quantization with different scales"""
         x = torch.randn(3, 4, 5, dtype=torch.float32, device=self.backend)
@@ -525,8 +526,9 @@ class TestQuantizationExtended(TestCase):
 
 class TestFallbackExtended(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     def test_cpu_fallback_blocklist(self):
         """Test that abs is blocked from CPU fallback"""
         x = torch.randn(2, 3, dtype=torch.float32, device=self.backend)
@@ -563,8 +565,9 @@ class TestFallbackExtended(TestCase):
 
 class TestSDPAExtended(NNTestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     @skipIfTorchDynamo()
     def test_fused_sdp_choice_with_mask(self):
         """Test fused SDP choice with attention mask"""
@@ -579,9 +582,7 @@ class TestSDPAExtended(NNTestCase):
         v_privateuse1 = v_cpu.to(self.backend)
         attn_mask_privateuse1 = attn_mask.to(self.backend)
 
-        backend = torch._fused_sdp_choice(
-            q_privateuse1, k_privateuse1, v_privateuse1, attn_mask_privateuse1
-        )
+        backend = torch._fused_sdp_choice(q_privateuse1, k_privateuse1, v_privateuse1, attn_mask_privateuse1)
         self.assertEqual(backend, SDPBackend.OVERRIDEABLE.value)
 
     @skipIfTorchDynamo()
@@ -633,8 +634,9 @@ class TestSDPAExtended(NNTestCase):
 
 class TestCustomAutogradFunctions(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     def test_custom_autograd_fn_returns_self_basic(self):
         """Test basic usage of custom_autograd_fn_returns_self"""
         x = torch.randn(4, device=self.backend, requires_grad=True)

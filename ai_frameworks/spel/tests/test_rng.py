@@ -8,12 +8,13 @@ from torch.testing._internal.common_utils import run_tests, TestCase
 
 class TestRNG(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc. 
+    # example: "spel" & torch.spel, "cuda" & torch.cuda, etc.
     backend = "spel"
     import torch_spel
     import torch.spel as torch_dev
+
     def test_generator(self):
-        """Test generator creation on device backend """
+        """Test generator creation on device backend"""
         generator = torch.Generator(device="{}:1".format(self.backend))
         self.assertEqual(generator.device.type, self.backend)
         self.assertEqual(generator.device.index, 1)

@@ -8,8 +8,9 @@ from torch.testing._internal.common_utils import run_tests, TestCase
 
 class TestDLPack(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+
     def test_open_device_dlpack(self):
         """Test DLPack conversion for device"""
         x_in = torch.randn(2, 3).to(self.backend)

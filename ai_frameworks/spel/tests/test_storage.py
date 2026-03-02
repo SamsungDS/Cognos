@@ -20,7 +20,7 @@ from torch.testing._internal.common_utils import (
 
 class TestStorage(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
 
     @skipIfTorchDynamo("unsupported aten.is_pinned.default")
@@ -39,9 +39,9 @@ class TestStorage(TestCase):
 
 class TestSerialization(TestCase):
     # class scope test settings for switching backend easily
-    # example: "spel", "cuda", "cpu", etc. 
+    # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
-    
+
     def test_serialization(self):
         """Test basic serialization and deserialization"""
         storage = torch.UntypedStorage(4, device=torch.device(self.backend))
@@ -51,9 +51,7 @@ class TestSerialization(TestCase):
         self.assertEqual(torch.serialization.location_tag(storage), "{}:0".format(self.backend))
 
         storage_cpu = torch.empty(4, 4).storage()
-        storage_device = torch.serialization.default_restore_location(
-            storage_cpu, "{}:0".format(self.backend)
-        )
+        storage_device = torch.serialization.default_restore_location(storage_cpu, "{}:0".format(self.backend))
         self.assertTrue(eval("storage_device.is_{}".format(self.backend)))
 
         tensor = torch.empty(3, 3, device=self.backend)
@@ -83,11 +81,9 @@ class TestSerialization(TestCase):
         """
         This tests the legacy _rebuild_device_tensor_from_numpy serialization path
         """
-        expected = torch.tensor(
-            [[1, 2, 3], [4, 5, 6]], dtype=torch.float32, device=self.backend
-        )
+        expected = torch.tensor([[1, 2, 3], [4, 5, 6]], dtype=torch.float32, device=self.backend)
         buf = io.BytesIO()
-        torch.save({'x': expected}, buf)
+        torch.save({"x": expected}, buf)
         buf_data_legacy_numpy = io.BytesIO(buf.getvalue())
 
         with safe_globals(
@@ -109,9 +105,7 @@ class TestSerialization(TestCase):
             sd_loaded = torch.load(buf_data_legacy_numpy, weights_only=True)
             buf_data_legacy_numpy.seek(0)
             # Test map_location
-            sd_loaded_cpu = torch.load(
-                buf_data_legacy_numpy, weights_only=True, map_location="cpu"
-            )
+            sd_loaded_cpu = torch.load(buf_data_legacy_numpy, weights_only=True, map_location="cpu")
 
         self.assertEqual(sd_loaded["x"].cpu(), expected.cpu())
         self.assertFalse(sd_loaded["x"].is_cpu)
@@ -125,9 +119,7 @@ class TestSerialization(TestCase):
             x_device = x.to(self.backend)
             sd = {"x": x_device}
             rebuild_func = x_device._reduce_ex_internal(default_protocol)[0]
-            self.assertTrue(
-                rebuild_func is torch._utils._rebuild_device_tensor_from_cpu_tensor
-            )
+            self.assertTrue(rebuild_func is torch._utils._rebuild_device_tensor_from_cpu_tensor)
 
             # Test map_location
             with TemporaryFileName() as f:
@@ -197,14 +189,10 @@ class TestSerialization(TestCase):
         """Test default restore location"""
         storage_cpu = torch.empty(4, 4).storage()
 
-        storage_device0 = torch.serialization.default_restore_location(
-            storage_cpu, "{}:0".format(self.backend)
-        )
+        storage_device0 = torch.serialization.default_restore_location(storage_cpu, "{}:0".format(self.backend))
         self.assertTrue(eval("storage_device0.is_{}".format(self.backend)))
 
-        storage_device1 = torch.serialization.default_restore_location(
-            storage_cpu, "{}:1".format(self.backend)
-        )
+        storage_device1 = torch.serialization.default_restore_location(storage_cpu, "{}:1".format(self.backend))
         self.assertTrue(eval("storage_device1.is_{}".format(self.backend)))
 
 
