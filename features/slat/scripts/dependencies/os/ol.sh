@@ -70,10 +70,10 @@ configure_nexus() {
     NEXUS_YUM_REPO_FILE="http://nexus.domain.com:8081/repository/svk_common/nexus-$ID${VERSION_ID%%.*}.repo"
     wget --no-verbose --output-document /etc/yum.repos.d/nexus.repo "$NEXUS_YUM_REPO_FILE"
 
-    # Install svk-core from Nexus
+    # Install cognos-core from Nexus
     BUILD_DEPS=(
-        svk-core
-        svk-core-devel
+        cognos-core
+        cognos-core-devel
     )
     package_manager
 }
