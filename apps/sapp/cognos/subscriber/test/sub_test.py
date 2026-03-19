@@ -271,11 +271,11 @@ def test_main_valid_zeromq_subscription(
 def test_get_node_ids_success_2(mock_post, mock_validation):
     mock_post.return_value.status_code = 200
     mock_post.return_value.json.return_value = {
-        "clusterInfo": [
+        "cluster_info": [
             {
-                "nodeInfo": [
-                    {"nodeId": "1.2.3.19"},
-                    {"nodeId": "testhost801.domain.com"},
+                "node_info": [
+                    {"node_id": "1.2.3.19"},
+                    {"node_id": "testhost801.domain.com"},
                 ]
             }
         ]
