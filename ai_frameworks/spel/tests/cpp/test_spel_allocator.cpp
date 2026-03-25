@@ -300,14 +300,6 @@ TEST_F(AllocatorTest, SpelDeviceAllocator_NotInitialize) {
   EXPECT_FALSE(device_alloc.initialized());
 }
 
-TEST_F(AllocatorTest, SpelDeviceAllocator_FreeEmptyPtr) {
-  ASSERT_GE(mock_heap_device, 0) << "mock_heap device not found";
-  c10::spel::DeviceMemoryAllocator inner(mock_heap_device);
-  c10::spel::SpelDeviceAllocator device_alloc;
-
-  EXPECT_NO_THROW(device_alloc.freeMemory(nullptr));
-}
-
 // ── Free failure path tests ───────────────────────────────────────────
 
 // Device mapping is determined dynamically by finding backend names:

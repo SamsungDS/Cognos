@@ -81,7 +81,8 @@ void DeviceMemoryAllocator::free(void* ptr, size_t nbytes) {
   }
 }
 
-c10::CachingDeviceAllocator::DeviceStats DeviceMemoryAllocator::getStats() {
+c10::CachingDeviceAllocator::DeviceStats DeviceMemoryAllocator::getStats()
+    const {
   return stats_.toDeviceStats();
 }
 
@@ -120,11 +121,6 @@ void deleteSpelMemory(void* ctx) {
 }
 
 } // namespace
-
-SpelDeviceAllocator::SpelDeviceAllocator() {
-  // Don't initialize device_allocators_ here - do it lazily
-  // to avoid calling device_count() before backends are initialized
-}
 
 void SpelDeviceAllocator::ensure_initialized() {
   std::call_once(init_flag_, [this]() {
@@ -210,19 +206,6 @@ void SpelDeviceAllocator::copy_data(
 
 bool SpelDeviceAllocator::initialized() {
   return !device_allocators_.empty();
-}
-
-void SpelDeviceAllocator::freeMemory(void* ptr) {
-  // This method is no longer needed with the context-based approach.
-  // The AllocationContext embedded in the DataPtr handles deallocation
-  // when the DataPtr is destroyed via the custom deleter.
-  // Kept for API compatibility only.
-  if (!ptr) {
-    return;
-  }
-  TORCH_WARN(
-      "freeMemory() called directly - this is deprecated. ",
-      "The DataPtr deleter handles deallocation automatically.")
 }
 
 void SpelDeviceAllocator::freeMemoryOnDevice(

@@ -220,7 +220,7 @@ class DeviceMemoryAllocator {
 
   void free(void* ptr, size_t nbytes = 0);
 
-  c10::CachingDeviceAllocator::DeviceStats getStats();
+  c10::CachingDeviceAllocator::DeviceStats getStats() const;
 
   void resetAccumulatedStats();
 
@@ -233,7 +233,7 @@ class DeviceMemoryAllocator {
 
 class SpelDeviceAllocator final : public c10::DeviceAllocator {
  public:
-  SpelDeviceAllocator();
+  SpelDeviceAllocator() = default;
 
   at::DataPtr allocate(size_t nbytes) override;
   at::DeleterFnPtr raw_deleter() const override;
@@ -246,8 +246,6 @@ class SpelDeviceAllocator final : public c10::DeviceAllocator {
       c10::DeviceIndex device) override;
   void resetAccumulatedStats(c10::DeviceIndex device) override;
   void resetPeakStats(c10::DeviceIndex device) override;
-
-  void freeMemory(void* ptr);
 
   void freeMemoryOnDevice(
       c10::DeviceIndex device_index,
