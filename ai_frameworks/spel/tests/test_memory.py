@@ -15,7 +15,13 @@ class TestDeviceAllocator(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel" & torch.spel, "cuda" & torch.cuda, etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
     import torch.spel as torch_dev
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def setUp(self):
         """Reset memory state before each test."""
@@ -471,46 +477,53 @@ class TestMultiDeviceAllocation(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel" & torch.spel, "cuda" & torch.cuda, etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
     import torch.spel as torch_dev
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def setUp(self):
         self.device_count = self.torch_dev.device_count()
-        self.assertEqual(self.device_count, 2, "This test requires 2 OpenReg devices")
+        # Requires at least 2 spel_openreg devices
+        self.assertGreaterEqual(len(self.openreg_devices), 2, "This test requires at least 2 spel_openreg devices")
         gc.collect()
 
     def tearDown(self):
         """Restore device 0 to avoid affecting subsequent tests."""
-        self.torch_dev.set_device(0)
+        self.torch_dev.set_device(self.device_0)
         gc.collect()
 
     def test_allocation_on_device_1(self):
-        self.torch_dev.set_device(1)
-        x = torch.empty(100, device="{}:1".format(self.backend))
+        self.torch_dev.set_device(self.device_1)
+        x = torch.empty(100, device="{}:{}".format(self.backend, self.device_1))
         self.assertEqual(x.device.type, self.backend)
-        self.assertEqual(x.device.index, 1)
+        self.assertEqual(x.device.index, self.device_1)
 
     def test_simultaneous_device_allocations(self):
         """Test allocations on both devices simultaneously."""
-        x = torch.empty(100, device="{}:0".format(self.backend))
-        y = torch.empty(200, device="{}:1".format(self.backend))
+        x = torch.empty(100, device="{}:{}".format(self.backend, self.device_0))
+        y = torch.empty(200, device="{}:{}".format(self.backend, self.device_1))
 
-        self.assertEqual(x.device.index, 0)
-        self.assertEqual(y.device.index, 1)
+        self.assertEqual(x.device.index, self.device_0)
+        self.assertEqual(y.device.index, self.device_1)
         self.assertNotEqual(x.data_ptr(), y.data_ptr())
 
     def test_memory_isolation_between_devices(self):
         """Test that memory allocations are isolated between devices."""
 
-        tensors_dev0 = [torch.empty(1000, device="{}:0".format(self.backend)) for _ in range(10)]
-        tensors_dev1 = [torch.empty(1000, device="{}:1".format(self.backend)) for _ in range(10)]
+        tensors_dev0 = [torch.empty(1000, device="{}:{}".format(self.backend, self.device_0)) for _ in range(10)]
+        tensors_dev1 = [torch.empty(1000, device="{}:{}".format(self.backend, self.device_1)) for _ in range(10)]
 
         # Verify all device 0 tensors are on device 0
         for t in tensors_dev0:
-            self.assertEqual(t.device.index, 0)
+            self.assertEqual(t.device.index, self.device_0)
 
         # Verify all device 1 tensors are on device 1
         for t in tensors_dev1:
-            self.assertEqual(t.device.index, 1)
+            self.assertEqual(t.device.index, self.device_1)
 
         # Pointers should be different
         ptrs_dev0 = {t.data_ptr() for t in tensors_dev0}
@@ -521,14 +534,14 @@ class TestMultiDeviceAllocation(TestCase):
         """Test alternating allocations between devices."""
         tensors = []
         for i in range(20):
-            device_idx = i % 2
-            t = torch.empty(100 + i, device=f"{self.backend}:{device_idx}")
+            device_idx = [self.device_0, self.device_1][i % 2]
+            t = torch.empty(100 + i, device="{}:{}".format(self.backend, device_idx))
             self.assertEqual(t.device.index, device_idx)
             tensors.append(t)
 
         # Verify all tensors retained correct device assignment
         for i, t in enumerate(tensors):
-            expected_device = i % 2
+            expected_device = [self.device_0, self.device_1][i % 2]
             self.assertEqual(t.device.index, expected_device)
 
 
@@ -538,27 +551,33 @@ class TestCrossDeviceOperations(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel" & torch.spel, "cuda" & torch.cuda, etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
     import torch.spel as torch_dev
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def setUp(self):
         self.device_count = self.torch_dev.device_count()
-        self.assertEqual(self.device_count, 2)
+        self.assertGreaterEqual(len(self.openreg_devices), 2, "This test requires at least 2 spel_openreg devices")
         gc.collect()
 
     def tearDown(self):
         """Restore device 0 to avoid affecting subsequent tests."""
-        self.torch_dev.set_device(0)
+        self.torch_dev.set_device(self.device_0)
         gc.collect()
 
     def test_tensor_to_different_device(self):
         """Test moving tensor from one device to another."""
         # Create on device 0
-        x = torch.randn(100, device="{}:0".format(self.backend))
-        self.assertEqual(x.device.index, 0)
+        x = torch.randn(100, device="{}:{}".format(self.backend, self.device_0))
+        self.assertEqual(x.device.index, self.device_0)
 
         # Move to device 1
-        y = x.to("{}:1".format(self.backend))
-        self.assertEqual(y.device.index, 1)
+        y = x.to("{}:{}".format(self.backend, self.device_1))
+        self.assertEqual(y.device.index, self.device_1)
         self.assertNotEqual(x.data_ptr(), y.data_ptr())
 
         # Values should be the same
@@ -566,15 +585,15 @@ class TestCrossDeviceOperations(TestCase):
 
     def test_bidirectional_device_transfer(self):
         """Test transferring tensor back and forth between devices."""
-        original = torch.randn(100, device="{}:0".format(self.backend))
+        original = torch.randn(100, device="{}:{}".format(self.backend, self.device_0))
         original_cpu = original.cpu()
 
         # 0 -> 1
-        on_dev1 = original.to("{}:1".format(self.backend))
+        on_dev1 = original.to("{}:{}".format(self.backend, self.device_1))
         self.assertTrue(torch.allclose(original_cpu, on_dev1.cpu()))
 
         # 1 -> 0
-        back_to_dev0 = on_dev1.to("{}:0".format(self.backend))
+        back_to_dev0 = on_dev1.to("{}:{}".format(self.backend, self.device_0))
         self.assertTrue(torch.allclose(original_cpu, back_to_dev0.cpu()))
 
 

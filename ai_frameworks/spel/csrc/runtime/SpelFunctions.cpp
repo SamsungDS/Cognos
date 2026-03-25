@@ -1,43 +1,18 @@
+#include <ATen/core/ATenGeneral.h>
 #include <c10/util/Exception.h>
-#include <include/openreg.h>
 
-#include "SpelException.h"
+#include <iostream>
 #include "SpelFunctions.h"
+#include "SpelRegistry.h"
 
 namespace c10::spel {
-
-orError_t GetDeviceCount(int* dev_count) {
-  return orGetDeviceCount(dev_count);
-}
-
-orError_t GetDevice(DeviceIndex* device) {
-  int tmp_device = -1;
-  auto err = orGetDevice(&tmp_device);
-  *device = static_cast<DeviceIndex>(tmp_device);
-  return err;
-}
-// LITERALINCLUDE START: SPEL SetDevice FUNCTION
-orError_t SetDevice(DeviceIndex device) {
-  int cur_device = -1;
-  SPEL_CHECK(orGetDevice(&cur_device));
-  if (device == cur_device) {
-    return orSuccess;
-  }
-  return orSetDevice(device);
-}
-// LITERALINCLUDE END: SPEL SetDevice FUNCTION
-
-int device_count_impl() {
-  int count = 0;
-  GetDeviceCount(&count);
-  return count;
-}
 
 SPEL_EXPORT DeviceIndex device_count() noexcept {
   // initialize number of devices only once
   static int count = []() {
     try {
-      auto result = device_count_impl();
+      auto const& registry = ::spel::get_spel_registry();
+      auto result = registry.device_count();
       TORCH_CHECK(
           result <= std::numeric_limits<DeviceIndex>::max(),
           "Too many devices, DeviceIndex overflowed");
@@ -45,7 +20,7 @@ SPEL_EXPORT DeviceIndex device_count() noexcept {
     } catch (const Error& ex) {
       // We don't want to fail, but still log the warning
       // msg() returns the message without the stack trace
-      TORCH_WARN("Device initialization: ", ex.msg());
+      TORCH_WARN("Device initialization: ", ex.msg())
       return 0;
     }
   }();
@@ -53,27 +28,33 @@ SPEL_EXPORT DeviceIndex device_count() noexcept {
 }
 
 SPEL_EXPORT DeviceIndex current_device() {
-  DeviceIndex cur_device = -1;
-  SPEL_CHECK(GetDevice(&cur_device));
-  return cur_device;
+  auto const& registry = ::spel::get_spel_registry();
+  return static_cast<DeviceIndex>(registry.get_current_global_device());
 }
 
 // LITERALINCLUDE START: SPEL set_device FUNCTION
 SPEL_EXPORT void set_device(DeviceIndex device) {
   check_device_index(device);
-  SPEL_CHECK(SetDevice(device));
+  auto& registry = ::spel::get_spel_registry();
+  registry.set_current_global_device(static_cast<int>(device));
 }
 // LITERALINCLUDE END: SPEL set_device FUNCTION
 
-SPEL_EXPORT DeviceIndex ExchangeDevice(DeviceIndex device) {
-  int current_device = -1;
-  orGetDevice(&current_device);
+SPEL_EXPORT std::string get_spel_backend_name(DeviceIndex device) {
+  check_device_index(device);
+  auto const& registry = ::spel::get_spel_registry();
+  return registry.backend_name_for_device(static_cast<int>(device));
+}
 
-  if (device != current_device) {
-    orSetDevice(device);
+SPEL_EXPORT DeviceIndex ExchangeDevice(DeviceIndex device) {
+  auto& registry = ::spel::get_spel_registry();
+  auto current = static_cast<DeviceIndex>(registry.get_current_global_device());
+
+  if (device != current) {
+    registry.set_current_global_device(static_cast<int>(device));
   }
 
-  return current_device;
+  return current;
 }
 
 SPEL_EXPORT DeviceIndex maybe_exchange_device(DeviceIndex to_device) {

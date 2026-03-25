@@ -8,6 +8,9 @@
 
 #include <runtime/SpelFunctions.h>
 
+#include <SpelBackendInit.h>
+#include <SpelRegistry.h>
+
 static PyObject* _initExtension(PyObject* self, PyObject* noargs) {
   HANDLE_TH_ERRORS
 
@@ -34,9 +37,8 @@ static PyObject* _getDefaultGenerator(PyObject* self, PyObject* arg) {
   auto idx = static_cast<int>(THPUtils_unpackLong(arg));
 
   torch::utils::register_fork_handler_for_device_init(at::kPrivateUse1);
-  return THPGenerator_initDefaultGenerator(
-      at::globalContext().defaultGenerator(
-          c10::Device(c10::DeviceType::PrivateUse1, idx)));
+  return THPGenerator_initDefaultGenerator(at::globalContext().defaultGenerator(
+      c10::Device(c10::DeviceType::PrivateUse1, idx)));
 
   END_HANDLE_TH_ERRORS
 }
@@ -87,6 +89,44 @@ PyObject* _getDeviceCount(PyObject* self, PyObject* noargs) {
   END_HANDLE_TH_ERRORS
 }
 
+PyObject* _getSpelBackendName(PyObject* self, PyObject* arg) {
+  HANDLE_TH_ERRORS
+  TORCH_CHECK(
+      THPUtils_checkLong(arg), "invalid argument to getSpelBackendName");
+  auto device_index = THPUtils_unpackDeviceIndex(arg);
+  torch::utils::device_lazy_init(at::kPrivateUse1);
+
+  auto backend_name = c10::spel::get_spel_backend_name(device_index);
+  return PyUnicode_FromString(backend_name.c_str());
+  END_HANDLE_TH_ERRORS
+}
+
+PyObject* _getBackendMapping(PyObject* self, PyObject* noargs) {
+  HANDLE_TH_ERRORS
+  torch::utils::device_lazy_init(at::kPrivateUse1);
+
+  auto device_count = static_cast<int>(c10::spel::device_count());
+  PyObject* mapping = PyDict_New();
+  TORCH_CHECK(mapping != nullptr, "Failed to create Python dict");
+
+  for (int i = 0; i < device_count; i++) {
+    auto backend_name =
+        c10::spel::get_spel_backend_name(static_cast<c10::DeviceIndex>(i));
+    PyObject* key = PyLong_FromLong(i);
+    PyObject* value = PyUnicode_FromString(backend_name.c_str());
+    TORCH_CHECK(
+        key != nullptr && value != nullptr,
+        "Failed to create dict key or value");
+    int ret = PyDict_SetItem(mapping, key, value);
+    Py_DECREF(key);
+    Py_DECREF(value);
+    TORCH_CHECK(ret == 0, "Failed to add item to backend mapping dict");
+  }
+
+  return mapping;
+  END_HANDLE_TH_ERRORS
+}
+
 // LITERALINCLUDE START: SPEL MODULE METHODS
 static PyMethodDef methods[] = {
     {"_init", _initExtension, METH_NOARGS, nullptr},
@@ -96,6 +136,8 @@ static PyMethodDef methods[] = {
     {"_set_device", _setDevice, METH_O, nullptr},
     {"_exchangeDevice", _exchangeDevice, METH_O, nullptr},
     {"_get_device_count", _getDeviceCount, METH_NOARGS, nullptr},
+    {"_get_backend_name", _getSpelBackendName, METH_O, nullptr},
+    {"_get_backend_mapping", _getBackendMapping, METH_NOARGS, nullptr},
     {nullptr, nullptr, 0, nullptr}};
 // LITERALINCLUDE END: SPEL MODULE METHODS
 /*
@@ -107,6 +149,8 @@ static PyMethodDef methods[] = {
  * in torch/csrc/Module.cpp will be called, resulting in failure.
  */
 extern "C" SPEL_EXPORT PyObject* initSpelModule(void) {
+  // Initialize all backends by calling their descriptor getter functions
+  ::spel::initialize();
   static struct PyModuleDef spel_C_module = {
       PyModuleDef_HEAD_INIT, "torch_spel._C", nullptr, -1, methods};
   PyObject* mod = PyModule_Create(&spel_C_module);

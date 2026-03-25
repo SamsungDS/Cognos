@@ -32,7 +32,7 @@ help()
     echo "  Release build. Generates RPMs on Rockylinux or Debian Packages on Ubuntu."
     echo "  If selected, all other build options are ignored."
     echo "-t | --run-tests"
-    echo "  Execute unit tests for $SVK_PROJECT_NAME and generate code coverage reports."
+    echo "  Execute unit tests (Python and C++) for $SVK_PROJECT_NAME and generate code coverage reports."
     echo "-h | --help"
     echo "  Print this help."
     exit "$EXIT_CODE"
@@ -50,6 +50,7 @@ parse_options()
         -t|--run-tests)
         RUN_TESTS=true
         CMAKE_OPTIONS+=("-DWITH_COVERAGE=ON")
+        WITH_COVERAGE=ON
         shift
         ;;
         -h|--help)
@@ -97,14 +98,52 @@ get_git_version() {
 
 build_feature() {
     # Optionally execute tests
+    # Convert CMAKE_OPTIONS array to space-separated string for environment variable
+    CMAKE_OPTIONS_STR="${CMAKE_OPTIONS[*]:-}"
+    CMAKE_OPTIONS="$CMAKE_OPTIONS_STR" python -m pip install -v --no-build-isolation -e .
     if $RUN_TESTS; then
-        # Using setup.py to stop pip from putting stub.o into /tmp
-        CMAKE_OPTIONS="${CMAKE_OPTIONS[0]}" python setup.py build_ext --inplace
         execute_tests
     else
-        CMAKE_OPTIONS="${CMAKE_OPTIONS[0]}" python -m pip install -v --no-build-isolation -e .
         echo "Skipping test execution"
     fi
+}
+
+execute_cpp_tests() {
+    # Configure, build, and run C++ tests
+    echo "Configuring C++ tests..."
+    CPP_BUILD_DIR="$PROJECT_ROOT/build_tests"
+    LIB_DIR="$PROJECT_ROOT/torch_spel/lib"
+
+    # Check that pip install has been run
+    if [ ! -f "${LIB_DIR}/libtorch_spel.so" ]; then
+        echo "Error: ${LIB_DIR}/libtorch_spel.so not found."
+        echo "Build with 'pip install --no-build-isolation -e .' first."
+        exit 1
+    fi
+
+    # Resolve PyTorch path (filter out SPEL initialization messages)
+    PYTORCH_INSTALL_DIR=$(python -c "import torch; import os; print(os.path.dirname(torch.__file__))" 2>&1 | grep -E '^/')
+
+    # Configure CMake - pass WITH_COVERAGE if enabled
+    cmake -S "$PROJECT_ROOT/tests/cpp" -B "$CPP_BUILD_DIR" \
+        -DPYTORCH_INSTALL_DIR="${PYTORCH_INSTALL_DIR}" \
+        -DTORCH_SPEL_LIB_DIR="${LIB_DIR}" \
+        -DTORCH_SPEL_ROOT="${PROJECT_ROOT}" \
+        -DCMAKE_MODULE_PATH="${PROJECT_ROOT}/cmake" \
+        -DWITH_COVERAGE="${WITH_COVERAGE:-OFF}"
+
+    # Build C++ tests
+    echo "Building C++ tests..."
+    cmake --build "$CPP_BUILD_DIR" --target torch_spel_tests torch_spel_allocator_tests -- -j"$(nproc)"
+
+    # Run C++ tests
+    echo "Running C++ unit tests..."
+    export LD_LIBRARY_PATH="${LIB_DIR}:${PYTORCH_INSTALL_DIR}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    pushd "$CPP_BUILD_DIR"
+        ctest --output-on-failure
+
+    # Return to project root
+    popd
 }
 
 execute_tests() {
@@ -119,10 +158,16 @@ execute_tests() {
         --cov-report=xml:"$REPORTS_DIR/python_coverage.xml" \
         --junit-xml="$REPORTS_DIR/gitlab_junit.xml" \
         "$TESTS_DIR"
-    
+
+    # Run C++ tests
+    echo "Running C++ tests..."
+    execute_cpp_tests
+
     # Generate coverage reports and display results with summary to terminal
     echo "Generating coverage reports"
     # Generate C++ coverage reports
+    # Exclude the backends dir from coverage since it's for testing
+    # Include build_tests/ for allocator test coverage data
     gcovr \
         --decisions \
         --exclude-throw-branches \
@@ -133,8 +178,11 @@ execute_tests() {
         --print-summary \
         --root "$PROJECT_ROOT" \
         --exclude "$PROJECT_ROOT/build" \
-        "$BUILD_DIR"
-    
+        --exclude "$PROJECT_ROOT/build_tests" \
+        --exclude "$PROJECT_ROOT/tests/cpp" \
+        "$BUILD_DIR" \
+        "$CPP_BUILD_DIR"
+
     # Create merged coverage report
     python "$PROJECT_ROOT/scripts/merge_cov.py"
 }

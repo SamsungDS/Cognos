@@ -35,7 +35,7 @@ class TestBackendModule(TestCase):
         """Test backend module function access"""
         with self.assertRaisesRegex(RuntimeError, "Try to call torch.spel"):
             torch.utils.backend_registration._get_custom_mod_func("func_name_")
-        self.assertTrue(torch.utils.backend_registration._get_custom_mod_func("device_count")() == 2)
+        self.assertTrue(torch.utils.backend_registration._get_custom_mod_func("device_count")() == 4)
 
     def test_backend_module_function_error_handling(self):
         """Test error handling for backend module functions"""

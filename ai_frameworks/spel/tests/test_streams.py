@@ -8,21 +8,27 @@ class TestStream(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel" & torch.spel, "cuda" & torch.cuda, etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
     import torch_spel
     import torch.spel as torch_dev
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     @skipIfTorchDynamo()
     def test_stream_create(self):
         """Test stream creation with different methods"""
         stream = torch.Stream(device=self.backend)
         self.assertEqual(stream.device_index, self.torch_dev.current_device())
-        stream = torch.Stream(device="{}:1".format(self.backend))
+        stream = torch.Stream(device="{}:{}".format(self.backend, self.device_1))
         self.assertEqual(stream.device.type, self.backend)
-        self.assertEqual(stream.device_index, 1)
+        self.assertEqual(stream.device_index, self.device_1)
 
-        stream = torch.Stream(1)
+        stream = torch.Stream(self.device_1)
         self.assertEqual(stream.device.type, self.backend)
-        self.assertEqual(stream.device_index, 1)
+        self.assertEqual(stream.device_index, self.device_1)
 
         stream1 = torch.Stream(
             stream_id=stream.stream_id,
@@ -34,12 +40,12 @@ class TestStream(TestCase):
     @skipIfTorchDynamo()
     def test_stream_context(self):
         """Test stream context manager"""
-        with torch.Stream(device="{}:1".format(self.backend)) as stream:
+        with torch.Stream(device="{}:{}".format(self.backend, self.device_1)) as stream:
             self.assertEqual(torch.accelerator.current_stream(), stream)
 
     def test_stream_context_exception_restore(self):
         prev = torch.accelerator.current_stream()
-        inner_stream = torch.Stream(device="{}:1".format(self.backend))
+        inner_stream = torch.Stream(device="{}:{}".format(self.backend, self.device_1))
         try:
             with inner_stream:
                 # inside the context we should be on the inner stream
@@ -53,12 +59,12 @@ class TestStream(TestCase):
     @skipIfTorchDynamo()
     def test_stream_switch(self):
         """Test switching between streams"""
-        stream1 = torch.Stream(device="{}:0".format(self.backend))
+        stream1 = torch.Stream(device="{}:{}".format(self.backend, self.device_0))
         torch.accelerator.set_stream(stream1)
         current_stream = torch.accelerator.current_stream()
         self.assertEqual(current_stream, stream1)
 
-        stream2 = torch.Stream(device="{}:1".format(self.backend))
+        stream2 = torch.Stream(device="{}:{}".format(self.backend, self.device_1))
         current_stream = torch.accelerator.current_stream()
         self.assertEqual(current_stream, stream1)
         torch.accelerator.set_stream(stream2)
@@ -68,7 +74,7 @@ class TestStream(TestCase):
     @skipIfTorchDynamo()
     def test_stream_synchronize(self):
         """Test stream synchronization"""
-        stream = torch.Stream(device="{}:1".format(self.backend))
+        stream = torch.Stream(device="{}:{}".format(self.backend, self.device_1))
         self.assertEqual(True, stream.query())
 
         event = torch.Event()
@@ -79,14 +85,16 @@ class TestStream(TestCase):
     @skipIfTorchDynamo()
     def test_stream_repr(self):
         """Test stream string representation"""
-        stream = torch.Stream(device="{}:1".format(self.backend))
-        self.assertTrue("torch.Stream device_type={}, device_index=1".format(self.backend) in repr(stream))
+        stream = torch.Stream(device="{}:{}".format(self.backend, self.device_1))
+        self.assertTrue(
+            "torch.Stream device_type={}, device_index={}".format(self.backend, self.device_1) in repr(stream)
+        )
 
     @skipIfTorchDynamo()
     def test_stream_wait_stream(self):
         """Test stream waiting on another stream"""
-        stream_1 = torch.Stream(device="{}:0".format(self.backend))
-        stream_2 = torch.Stream(device="{}:1".format(self.backend))
+        stream_1 = torch.Stream(device="{}:{}".format(self.backend, self.device_0))
+        stream_2 = torch.Stream(device="{}:{}".format(self.backend, self.device_1))
         stream_2.wait_stream(stream_1)
 
     @skipIfTorchDynamo()
@@ -100,8 +108,8 @@ class TestStream(TestCase):
     @skipIfTorchDynamo()
     def test_stream_equality(self):
         """Test stream equality comparison"""
-        stream1 = torch.Stream(device="{}:0".format(self.backend))
-        stream2 = torch.Stream(device="{}:0".format(self.backend))
+        stream1 = torch.Stream(device="{}:{}".format(self.backend, self.device_0))
+        stream2 = torch.Stream(device="{}:{}".format(self.backend, self.device_0))
 
         # Different streams should not be equal
         self.assertNotEqual(stream1, stream2)
@@ -120,26 +128,26 @@ class TestStream(TestCase):
     @skipIfTorchDynamo()
     def test_stream_multiple_devices(self):
         """Test streams on multiple devices"""
-        stream0 = torch.Stream(device="{}:0".format(self.backend))
-        stream1 = torch.Stream(device="{}:1".format(self.backend))
+        stream0 = torch.Stream(device="{}:{}".format(self.backend, self.device_0))
+        stream1 = torch.Stream(device="{}:{}".format(self.backend, self.device_1))
 
-        self.assertEqual(stream0.device_index, 0)
-        self.assertEqual(stream1.device_index, 1)
+        self.assertEqual(stream0.device_index, self.device_0)
+        self.assertEqual(stream1.device_index, self.device_1)
 
         # Set current stream for each device
-        torch.accelerator.set_device_index(0)
+        torch.accelerator.set_device_index(self.device_0)
         torch.accelerator.set_stream(stream0)
         self.assertEqual(torch.accelerator.current_stream(), stream0)
 
-        torch.accelerator.set_device_index(1)
+        torch.accelerator.set_device_index(self.device_1)
         torch.accelerator.set_stream(stream1)
         self.assertEqual(torch.accelerator.current_stream(), stream1)
 
     @skipIfTorchDynamo()
     def test_stream_context_nested(self):
         """Test nested stream contexts"""
-        stream1 = torch.Stream(device="{}:0".format(self.backend))
-        stream2 = torch.Stream(device="{}:0".format(self.backend))
+        stream1 = torch.Stream(device="{}:{}".format(self.backend, self.device_0))
+        stream2 = torch.Stream(device="{}:{}".format(self.backend, self.device_0))
 
         with stream1:
             self.assertEqual(torch.accelerator.current_stream(), stream1)

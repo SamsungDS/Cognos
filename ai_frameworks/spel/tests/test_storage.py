@@ -22,6 +22,12 @@ class TestStorage(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     @skipIfTorchDynamo("unsupported aten.is_pinned.default")
     def test_rewrapped_storage(self):
@@ -41,20 +47,34 @@ class TestSerialization(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def test_serialization(self):
         """Test basic serialization and deserialization"""
-        storage = torch.UntypedStorage(4, device=torch.device(self.backend))
-        self.assertEqual(torch.serialization.location_tag(storage), "{}:0".format(self.backend))
+        storage = torch.UntypedStorage(4, device=torch.device("{}:{}".format(self.backend, self.device_0)))
+        self.assertEqual(
+            torch.serialization.location_tag(storage),
+            "{}:{}".format(self.backend, self.device_0),
+        )
 
-        storage = torch.UntypedStorage(4, device=torch.device("{}:0".format(self.backend)))
-        self.assertEqual(torch.serialization.location_tag(storage), "{}:0".format(self.backend))
+        storage = torch.UntypedStorage(4, device=torch.device("{}:{}".format(self.backend, self.device_0)))
+        self.assertEqual(
+            torch.serialization.location_tag(storage),
+            "{}:{}".format(self.backend, self.device_0),
+        )
 
         storage_cpu = torch.empty(4, 4).storage()
-        storage_device = torch.serialization.default_restore_location(storage_cpu, "{}:0".format(self.backend))
+        storage_device = torch.serialization.default_restore_location(
+            storage_cpu, "{}:{}".format(self.backend, self.device_0)
+        )
         self.assertTrue(eval("storage_device.is_{}".format(self.backend)))
 
-        tensor = torch.empty(3, 3, device=self.backend)
+        tensor = torch.empty(3, 3, device="{}:{}".format(self.backend, self.device_0))
         self.assertEqual(torch._utils.get_tensor_metadata(tensor), {})
         metadata = {"version_number": True, "format_number": True}
         torch._utils.set_tensor_metadata(tensor, metadata)
@@ -81,7 +101,11 @@ class TestSerialization(TestCase):
         """
         This tests the legacy _rebuild_device_tensor_from_numpy serialization path
         """
-        expected = torch.tensor([[1, 2, 3], [4, 5, 6]], dtype=torch.float32, device=self.backend)
+        expected = torch.tensor(
+            [[1, 2, 3], [4, 5, 6]],
+            dtype=torch.float32,
+            device="{}:{}".format(self.backend, self.device_0),
+        )
         buf = io.BytesIO()
         torch.save({"x": expected}, buf)
         buf_data_legacy_numpy = io.BytesIO(buf.getvalue())
@@ -116,7 +140,7 @@ class TestSerialization(TestCase):
 
         with unittest.mock.patch.object(torch._C, "_has_storage", return_value=False):
             x = torch.randn(2, 3)
-            x_device = x.to(self.backend)
+            x_device = x.to("{}:{}".format(self.backend, self.device_0))
             sd = {"x": x_device}
             rebuild_func = x_device._reduce_ex_internal(default_protocol)[0]
             self.assertTrue(rebuild_func is torch._utils._rebuild_device_tensor_from_cpu_tensor)
@@ -142,7 +166,7 @@ class TestSerialization(TestCase):
 
     def test_serialization_metadata_preservation(self):
         """Test that metadata is preserved during serialization"""
-        tensor = torch.empty(3, 3, device=self.backend)
+        tensor = torch.empty(3, 3, device="{}:{}".format(self.backend, self.device_0))
         metadata = {"version_number": True, "format_number": True}
         torch._utils.set_tensor_metadata(tensor, metadata)
 
@@ -155,7 +179,7 @@ class TestSerialization(TestCase):
 
     def test_serialization_map_location_cpu(self):
         """Test serialization with map_location to CPU"""
-        tensor = torch.randn(3, 3, device=self.backend)
+        tensor = torch.randn(3, 3, device="{}:{}".format(self.backend, self.device_0))
 
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, "data.pt")
@@ -167,32 +191,42 @@ class TestSerialization(TestCase):
 
     def test_serialization_map_location_device(self):
         """Test serialization with map_location to specific device"""
-        tensor = torch.randn(3, 3, device="{}:0".format(self.backend))
+        tensor = torch.randn(3, 3, device="{}:{}".format(self.backend, self.device_0))
 
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, "data.pt")
             torch.save(tensor, path)
 
-            loaded_device = torch.load(path, map_location="{}:1".format(self.backend))
-            self.assertEqual(loaded_device.device.index, 1)
+            loaded_device = torch.load(path, map_location="{}:{}".format(self.backend, self.device_1))
+            self.assertEqual(loaded_device.device.index, self.device_1)
             self.assertEqual(loaded_device.cpu(), tensor.cpu())
 
     def test_serialization_storage_location_tag(self):
         """Test storage location tag"""
-        storage = torch.UntypedStorage(4, device=torch.device("{}:1".format(self.backend)))
-        self.assertEqual(torch.serialization.location_tag(storage), "{}:1".format(self.backend))
+        storage = torch.UntypedStorage(4, device=torch.device("{}:{}".format(self.backend, self.device_1)))
+        self.assertEqual(
+            torch.serialization.location_tag(storage),
+            "{}:{}".format(self.backend, self.device_1),
+        )
 
-        storage = torch.UntypedStorage(4, device=torch.device(self.backend))
-        self.assertEqual(torch.serialization.location_tag(storage), "{}:0".format(self.backend))
+        storage = torch.UntypedStorage(4, device=torch.device("{}:{}".format(self.backend, self.device_0)))
+        self.assertEqual(
+            torch.serialization.location_tag(storage),
+            "{}:{}".format(self.backend, self.device_0),
+        )
 
     def test_serialization_default_restore_location(self):
         """Test default restore location"""
         storage_cpu = torch.empty(4, 4).storage()
 
-        storage_device0 = torch.serialization.default_restore_location(storage_cpu, "{}:0".format(self.backend))
+        storage_device0 = torch.serialization.default_restore_location(
+            storage_cpu, "{}:{}".format(self.backend, self.device_0)
+        )
         self.assertTrue(eval("storage_device0.is_{}".format(self.backend)))
 
-        storage_device1 = torch.serialization.default_restore_location(storage_cpu, "{}:1".format(self.backend))
+        storage_device1 = torch.serialization.default_restore_location(
+            storage_cpu, "{}:{}".format(self.backend, self.device_1)
+        )
         self.assertTrue(eval("storage_device1.is_{}".format(self.backend)))
 
 

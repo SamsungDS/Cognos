@@ -42,6 +42,15 @@ def current_device():
     return torch_spel._C._get_device()
 
 
+def get_backend_name(device) -> str:
+    if device >= 0:
+        return torch_spel._C._get_backend_name(device)
+
+
+def get_backend_mapping() -> dict:
+    return torch_spel._C._get_backend_mapping()
+
+
 # LITERALINCLUDE START: PYTHON SET DEVICE FUNCTION
 def set_device(device) -> None:
     if device >= 0:
@@ -79,6 +88,8 @@ __all__ = [
     "device",
     "device_count",
     "current_device",
+    "get_backend_name",
+    "get_backend_mapping",
     "set_device",
     "initial_seed",
     "is_available",

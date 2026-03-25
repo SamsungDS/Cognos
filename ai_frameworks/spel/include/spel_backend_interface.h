@@ -1,7 +1,12 @@
 #pragma once
 
-#include <cstddef>
-#include <cstdint>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* Pytorch Dtypes */
 typedef enum {
@@ -25,6 +30,12 @@ typedef enum {
   SPEL_STATUS_OUT_OF_MEMORY = 3,
   SPEL_STATUS_DEVICE_ERROR = 4,
 } SpelStatus;
+
+typedef enum {
+  SPEL_MEMCPY_H2D,
+  SPEL_MEMCPY_D2H,
+  SPEL_MEMCPY_D2D
+} SpelMemcpyKind;
 
 // Reference:
 // https://docs.nvidia.com/cuda/cuda-runtime-api/structcudaDeviceProp.html
@@ -79,8 +90,11 @@ typedef struct {
   // Free the memory on device_index
   SpelStatus (*spel_free)(void* ptr);
   // Copy nbytes from src to dst; direction can be an enum for d2d, h2d, d2h
-  SpelStatus (
-      *spel_memcpy)(void* dst, const void* src, size_t nbytes, int direction);
+  SpelStatus (*spel_memcpy)(
+      void* dst,
+      const void* src,
+      size_t nbytes,
+      SpelMemcpyKind direction);
   // Fills count*sizeof(float) bytes with value at memory pointed to by ptr
   // This only supports 32 bit dtype, use fill for any value that is not 0
   SpelStatus (*spel_memset)(void* ptr, float value, int64_t count);
@@ -153,6 +167,7 @@ typedef struct {
 /* Mandatory for backends to implement */
 typedef struct {
   const char* backend_name;
+  int version; /* For future compatibility */
 
   /* Initialize the backend if needed */
   SpelStatus (*init)(void);
@@ -164,3 +179,22 @@ typedef struct {
   SpelComputeOps compute_ops;
   // TODO: Add stream
 } SpelBackendDescriptor;
+
+#define SPEL_EXPORT __attribute__((visibility("default")))
+
+#ifdef __cplusplus
+#define SPEL_EXPORT_BACKEND(name)                                        \
+  extern "C" SPEL_EXPORT SpelBackendDescriptor* spel_get_backend_##name( \
+      void) {                                                            \
+    return &descriptor;                                                  \
+  }
+#else
+#define SPEL_EXPORT_BACKEND(name)                                    \
+  SPEL_EXPORT SpelBackendDescriptor* spel_get_backend_##name(void) { \
+    return &descriptor;                                              \
+  }
+#endif
+
+#ifdef __cplusplus
+}
+#endif

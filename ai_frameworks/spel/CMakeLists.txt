@@ -5,6 +5,9 @@ project(TORCH_SPEL CXX C)
 include(GNUInstallDirs)
 include(CheckCXXCompilerFlag)
 
+# Add cmake directory for module lookups
+list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -38,9 +41,7 @@ endif()
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 include(${PROJECT_SOURCE_DIR}/cmake/TorchPythonTargets.cmake)
-include(${PROJECT_SOURCE_DIR}/cmake/GTestTargets.cmake)
 
-add_subdirectory(${PROJECT_SOURCE_DIR}/third_party/openreg)
-add_subdirectory(${PROJECT_SOURCE_DIR}/third_party/cmmdc_sim)
+add_subdirectory(${PROJECT_SOURCE_DIR}/third_party)
 add_subdirectory(${PROJECT_SOURCE_DIR}/csrc)
 add_subdirectory(${PROJECT_SOURCE_DIR}/torch_spel/csrc)

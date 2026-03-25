@@ -17,33 +17,43 @@ class TestFactory(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def test_empty(self):
         """Test empty tensor creation"""
-        x = torch.empty(3, device=self.backend)
+        x = torch.empty(3, device="{}:{}".format(self.backend, self.device_0))
         self.assertEqual(x.device.type, self.backend)
         self.assertEqual(x.shape, torch.Size([3]))
 
-        x = torch.empty([2, 3, 4, 5], device=self.backend, names=["N", "C", "H", "W"])
+        x = torch.empty(
+            [2, 3, 4, 5],
+            device="{}:{}".format(self.backend, self.device_0),
+            names=["N", "C", "H", "W"],
+        )
         self.assertEqual(x.device.type, self.backend)
         self.assertEqual(x.shape, torch.Size([2, 3, 4, 5]))
 
         with torch._subclasses.fake_tensor.FakeTensorMode():
-            x = torch.empty(3, 3, device=self.backend)
-            y = torch.empty(3, 3, device="{}:0".format(self.backend))
+            x = torch.empty(3, 3, device="{}:{}".format(self.backend, self.device_0))
+            y = torch.empty(3, 3, device="{}:{}".format(self.backend, self.device_0))
             z = x + y
             self.assertEqual(z.device.type, self.backend)
             self.assertEqual(z.shape, torch.Size([3, 3]))
 
     def test_zeros(self):
         """Test zeros tensor creation"""
-        y = torch.zeros(3, device=self.backend)
+        y = torch.zeros(3, device="{}:{}".format(self.backend, self.device_0))
         self.assertEqual(y.device.type, self.backend)
         self.assertEqual(y.shape, torch.Size([3]))
 
     def test_tensor(self):
         """Test tensor creation from empty tuple"""
-        z = torch.tensor((), device=self.backend)
+        z = torch.tensor((), device="{}:{}".format(self.backend, self.device_0))
         self.assertEqual(z.device.type, self.backend)
         self.assertEqual(z.shape, torch.Size([0]))
 
@@ -52,21 +62,31 @@ class TestCopy(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def test_copy_same_device(self):
         """Test copy operation on same device"""
-        a = torch.ones(10, device=self.backend).clone()
-        self.assertEqual(a, torch.ones(10, device=self.backend))
+        a = torch.ones(10, device="{}:{}".format(self.backend, self.device_0)).clone()
+        self.assertEqual(a, torch.ones(10, device="{}:{}".format(self.backend, self.device_0)))
 
     def test_cross_device_copy(self):
         """Test copy operation across CPU and device"""
         a = torch.rand(10)
-        b = a.to(device=self.backend).add(2).to(device="cpu")
+        b = a.to(device="{}:{}".format(self.backend, self.device_0)).add(2).to(device="cpu")
         self.assertEqual(b, a + 2)
 
     def test_cross_diff_devices_copy(self):
         """Test copy operation across different devices"""
-        a = torch.ones(10, device="{}:0".format(self.backend)).to(device="{}:1".format(self.backend)).to(device="cpu")
+        a = (
+            torch.ones(10, device="{}:{}".format(self.backend, self.device_0))
+            .to(device="{}:{}".format(self.backend, self.device_1))
+            .to(device="cpu")
+        )
         self.assertEqual(a, torch.ones(10))
 
 
@@ -74,11 +94,17 @@ class TestOps(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def test_masked_select(self):
         """Test masked_select operation"""
         tensor_cpu = torch.randn(10)
-        tensor_device = tensor_cpu.to(device=self.backend)
+        tensor_device = tensor_cpu.to(device="{}:{}".format(self.backend, self.device_0))
         mask = tensor_device.gt(0)
         out = torch.masked_select(tensor_device, mask)
 
@@ -86,7 +112,7 @@ class TestOps(TestCase):
 
     def test_expand(self):
         """Test tensor expand operation"""
-        x = torch.tensor([[1], [2], [3]], device=self.backend)
+        x = torch.tensor([[1], [2], [3]], device="{}:{}".format(self.backend, self.device_0))
         y = x.expand(3, 2)
         self.assertEqual(y.to(device="cpu"), torch.tensor([[1, 1], [2, 2], [3, 3]]))
         self.assertEqual(x.data_ptr(), y.data_ptr())
@@ -95,7 +121,7 @@ class TestOps(TestCase):
         """Test tensor resize operation"""
         tensor_cpu = torch.randn([4, 4])
 
-        tensor_device = eval("tensor_cpu.{}()".format(self.backend))
+        tensor_device = tensor_cpu.to("{}:{}".format(self.backend, self.device_0))
         self.assertTrue(tensor_device.size() == torch.Size([4, 4]))
 
         storage_device = tensor_device.storage()
@@ -109,7 +135,7 @@ class TestOps(TestCase):
 
     def test_printing(self):
         """Test tensor printing"""
-        a = torch.ones(20, device=self.backend)
+        a = torch.ones(20, device="{}:{}".format(self.backend, self.device_0))
         print(a)
 
 
@@ -117,18 +143,24 @@ class TestSTUB(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def test_backend_dispatchstub(self):
         """Test backend dispatch stub for abs operation"""
         x_cpu = torch.randn(2, 2, 3, dtype=torch.float32, device="cpu")
-        x_device = x_cpu.to(self.backend)
+        x_device = x_cpu.to("{}:{}".format(self.backend, self.device_0))
 
         y_cpu = torch.abs(x_cpu)
         y_device = torch.abs(x_device)
         self.assertEqual(y_cpu, y_device.cpu())
 
         o_cpu = torch.randn(2, 2, 6, dtype=torch.float32, device="cpu")
-        o_device = o_cpu.to(self.backend)
+        o_device = o_cpu.to("{}:{}".format(self.backend, self.device_0))
         # output operand with resize flag is False in TensorIterator.
         torch.abs(x_cpu, out=o_cpu[:, :, 0:6:2])
         torch.abs(x_device, out=o_device[:, :, 0:6:2])
@@ -145,12 +177,27 @@ class TestQuantization(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def test_quantize(self):
         """Test quantization per tensor"""
-        x = torch.randn(3, 4, 5, dtype=torch.float32, device=self.backend)
+        x = torch.randn(
+            3,
+            4,
+            5,
+            dtype=torch.float32,
+            device="{}:{}".format(self.backend, self.device_0),
+        )
         quantized_tensor = torch.quantize_per_tensor(x, 0.1, 10, torch.qint8)
-        self.assertEqual(quantized_tensor.device, torch.device("{}:0".format(self.backend)))
+        self.assertEqual(
+            quantized_tensor.device,
+            torch.device("{}:{}".format(self.backend, self.device_0)),
+        )
         self.assertEqual(quantized_tensor.dtype, torch.qint8)
 
 
@@ -158,10 +205,16 @@ class TestAutogradFunction(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def test_compile_autograd_function_returns_self(self):
         """Test compiled autograd function that returns self"""
-        in_ref = torch.randn(4, device=self.backend, requires_grad=True)
+        in_ref = torch.randn(4, device="{}:{}".format(self.backend, self.device_0), requires_grad=True)
         op = eval("torch.ops.{}.custom_autograd_fn_returns_self".format(self.backend))
         out_ref = op(in_ref)
         out_ref.sum().backward()
@@ -177,7 +230,7 @@ class TestAutogradFunction(TestCase):
     @skipIfTorchDynamo("Temporary disabled due to torch._ops.OpOverloadPacket")
     def test_compile_autograd_function_aliasing(self):
         """Test compiled autograd function with aliasing"""
-        in_ref = torch.randn(4, device=self.backend, requires_grad=True)
+        in_ref = torch.randn(4, device="{}:{}".format(self.backend, self.device_0), requires_grad=True)
         op = eval("torch.ops.{}.custom_autograd_fn_aliasing".format(self.backend))
         out_ref = op(in_ref)
         out_ref.sum().backward()
@@ -195,17 +248,23 @@ class TestFallback(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def test_scalar_type_fallback(self):
         """Test scalar type fallback to CPU"""
         x_cpu = torch.Tensor([[0, 0, 0, 1, 1, 2], [0, 1, 2, 1, 2, 2]]).to(torch.int64)
-        x = torch.triu_indices(3, 3, device=self.backend)
+        x = torch.triu_indices(3, 3, device="{}:{}".format(self.backend, self.device_0))
         self.assertEqual(x_cpu, x)
 
     def test_tensor_type_fallback(self):
         """Test tensor type fallback to CPU"""
-        x = torch.Tensor([[1, 2, 3], [2, 3, 4]]).to(self.backend)
-        y = torch.Tensor([1, 0, 2]).to(self.backend)
+        x = torch.Tensor([[1, 2, 3], [2, 3, 4]]).to("{}:{}".format(self.backend, self.device_0))
+        y = torch.Tensor([1, 0, 2]).to("{}:{}".format(self.backend, self.device_0))
         self.assertTrue(x.device.type, self.backend)
         self.assertFalse(x.is_cpu)
 
@@ -216,14 +275,14 @@ class TestFallback(TestCase):
 
         # call index op, which will fallback to cpu
         z_cpu = torch.Tensor([3, 1])
-        y = torch.Tensor([1, 0]).long().to(self.backend)
+        y = torch.Tensor([1, 0]).long().to("{}:{}".format(self.backend, self.device_0))
         z = x[y, y]
         self.assertEqual(z_cpu, z)
 
     def test_tensorlist_type_fallback(self):
         """Test tensor list type fallback to CPU"""
         # create tensors located in custom device
-        v_device = torch.Tensor([1, 2, 3]).to(self.backend)
+        v_device = torch.Tensor([1, 2, 3]).to("{}:{}".format(self.backend, self.device_0))
         # create result tensor located in cpu
         z_cpu = torch.Tensor([2, 4, 6])
         # create tensorlist for foreach_add op
@@ -244,6 +303,12 @@ class TestSDPA(NNTestCase):
     # class scope test settings for switching backend easily
     # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     @skipIfTorchDynamo()
     def test_fused_sdp_choice_privateuseone(self):
@@ -252,9 +317,9 @@ class TestSDPA(NNTestCase):
         make_tensor = functools.partial(torch.rand, device="cpu", dtype=torch.float16)
         shape = SDPAShape(batch_size, num_heads, seq_len, head_dim)
         q_cpu, k_cpu, v_cpu = make_tensor(shape), make_tensor(shape), make_tensor(shape)
-        q_privateuse1 = q_cpu.to(self.backend)
-        k_privateuse1 = k_cpu.to(self.backend)
-        v_privateuse1 = v_cpu.to(self.backend)
+        q_privateuse1 = q_cpu.to("{}:{}".format(self.backend, self.device_0))
+        k_privateuse1 = k_cpu.to("{}:{}".format(self.backend, self.device_0))
+        v_privateuse1 = v_cpu.to("{}:{}".format(self.backend, self.device_0))
         assert torch._fused_sdp_choice(q_privateuse1, k_privateuse1, v_privateuse1) == SDPBackend.OVERRIDEABLE.value
 
     def test_scaled_dot_product_fused_attention_overrideable(self):
@@ -263,9 +328,9 @@ class TestSDPA(NNTestCase):
         make_tensor = functools.partial(torch.rand, device="cpu", dtype=torch.float16)
         shape = SDPAShape(batch_size, num_heads, seq_len, head_dim)
         q_cpu, k_cpu, v_cpu = make_tensor(shape), make_tensor(shape), make_tensor(shape)
-        q_privateuse1 = q_cpu.to(self.backend)
-        k_privateuse1 = k_cpu.to(self.backend)
-        v_privateuse1 = v_cpu.to(self.backend)
+        q_privateuse1 = q_cpu.to("{}:{}".format(self.backend, self.device_0))
+        k_privateuse1 = k_cpu.to("{}:{}".format(self.backend, self.device_0))
+        v_privateuse1 = v_cpu.to("{}:{}".format(self.backend, self.device_0))
         torch.nn.functional.scaled_dot_product_attention(
             q_privateuse1, k_privateuse1, v_privateuse1, attn_mask=None, dropout_p=0.0
         )
@@ -277,10 +342,10 @@ class TestSDPA(NNTestCase):
         shape = (batch_size, num_heads, seq_len, head_dim)
         q_cpu, k_cpu, v_cpu = make_tensor(shape), make_tensor(shape), make_tensor(shape)
         attn_mask = make_tensor((batch_size, num_heads, seq_len, seq_len))
-        q_privateuse1 = q_cpu.to(self.backend)
-        k_privateuse1 = k_cpu.to(self.backend)
-        v_privateuse1 = v_cpu.to(self.backend)
-        attn_mask_privateuse1 = attn_mask.to(self.backend)
+        q_privateuse1 = q_cpu.to("{}:{}".format(self.backend, self.device_0))
+        k_privateuse1 = k_cpu.to("{}:{}".format(self.backend, self.device_0))
+        v_privateuse1 = v_cpu.to("{}:{}".format(self.backend, self.device_0))
+        attn_mask_privateuse1 = attn_mask.to("{}:{}".format(self.backend, self.device_0))
         (
             output,
             logsumexp,
@@ -324,14 +389,33 @@ class TestFactoryExtended(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def test_empty_with_memory_format(self):
         """Test empty tensor creation with memory format"""
-        x = torch.empty(1, 2, 3, 4, device=self.backend, memory_format=torch.channels_last)
+        x = torch.empty(
+            1,
+            2,
+            3,
+            4,
+            device="{}:{}".format(self.backend, self.device_0),
+            memory_format=torch.channels_last,
+        )
         self.assertEqual(x.device.type, self.backend)
         self.assertEqual(x.shape, torch.Size([1, 2, 3, 4]))
 
-        x = torch.empty(2, 3, 4, device=self.backend, memory_format=torch.contiguous_format)
+        x = torch.empty(
+            2,
+            3,
+            4,
+            device="{}:{}".format(self.backend, self.device_0),
+            memory_format=torch.contiguous_format,
+        )
         self.assertEqual(x.device.type, self.backend)
         self.assertTrue(x.is_contiguous())
 
@@ -339,21 +423,21 @@ class TestFactoryExtended(TestCase):
         """Test empty_strided tensor creation"""
         size = (3, 4)
         stride = (4, 1)
-        x = torch.empty_strided(size, stride, device=self.backend)
+        x = torch.empty_strided(size, stride, device="{}:{}".format(self.backend, self.device_0))
         self.assertEqual(x.device.type, self.backend)
         self.assertEqual(x.shape, torch.Size(size))
         self.assertEqual(x.stride(), stride)
 
     def test_ones(self):
         """Test ones tensor creation"""
-        x = torch.ones(3, 4, device=self.backend)
+        x = torch.ones(3, 4, device="{}:{}".format(self.backend, self.device_0))
         self.assertEqual(x.device.type, self.backend)
         self.assertEqual(x.shape, torch.Size([3, 4]))
         self.assertTrue(torch.all(x == 1))
 
     def test_ones_like(self):
         """Test ones_like tensor creation"""
-        x = torch.randn(3, 4, device=self.backend)
+        x = torch.randn(3, 4, device="{}:{}".format(self.backend, self.device_0))
         y = torch.ones_like(x)
         self.assertEqual(y.device.type, self.backend)
         self.assertEqual(y.shape, x.shape)
@@ -361,13 +445,13 @@ class TestFactoryExtended(TestCase):
 
     def test_randn(self):
         """Test randn tensor creation"""
-        x = torch.randn(3, 4, device=self.backend)
+        x = torch.randn(3, 4, device="{}:{}".format(self.backend, self.device_0))
         self.assertEqual(x.device.type, self.backend)
         self.assertEqual(x.shape, torch.Size([3, 4]))
 
     def test_full(self):
         """Test full tensor creation"""
-        x = torch.full((3, 4), 5.0, device=self.backend)
+        x = torch.full((3, 4), 5.0, device="{}:{}".format(self.backend, self.device_0))
         self.assertEqual(x.device.type, self.backend)
         self.assertEqual(x.shape, torch.Size([3, 4]))
         self.assertTrue(torch.all(x == 5.0))
@@ -377,18 +461,34 @@ class TestCopyExtended(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def test_copy_different_dtypes(self):
         """Test copy with different dtypes"""
-        x = torch.randn(3, 4, dtype=torch.float32, device=self.backend)
-        y = torch.empty(3, 4, dtype=torch.float64, device=self.backend)
+        x = torch.randn(
+            3,
+            4,
+            dtype=torch.float32,
+            device="{}:{}".format(self.backend, self.device_0),
+        )
+        y = torch.empty(
+            3,
+            4,
+            dtype=torch.float64,
+            device="{}:{}".format(self.backend, self.device_0),
+        )
         y.copy_(x)
         self.assertEqual(y.dtype, torch.float64)
         self.assertEqual(y.cpu(), x.cpu().double())
 
     def test_clone(self):
         """Test tensor clone"""
-        x = torch.randn(3, 4, device=self.backend)
+        x = torch.randn(3, 4, device="{}:{}".format(self.backend, self.device_0))
         y = x.clone()
         self.assertEqual(y.device.type, self.backend)
         self.assertEqual(y, x)
@@ -396,8 +496,8 @@ class TestCopyExtended(TestCase):
 
     def test_copy_non_blocking(self):
         """Test non-blocking copy"""
-        x = torch.randn(3, 4, device=self.backend)
-        y = torch.empty(3, 4, device=self.backend)
+        x = torch.randn(3, 4, device="{}:{}".format(self.backend, self.device_0))
+        y = torch.empty(3, 4, device="{}:{}".format(self.backend, self.device_0))
         y.copy_(x, non_blocking=True)
         self.assertEqual(y, x)
 
@@ -406,10 +506,16 @@ class TestOpsExtended(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def test_view(self):
         """Test tensor view operation"""
-        x = torch.randn(2, 3, 4, device=self.backend)
+        x = torch.randn(2, 3, 4, device="{}:{}".format(self.backend, self.device_0))
         y = x.view(6, 4)
         self.assertEqual(y.device.type, self.backend)
         self.assertEqual(y.shape, torch.Size([6, 4]))
@@ -417,36 +523,36 @@ class TestOpsExtended(TestCase):
 
     def test_reshape(self):
         """Test tensor reshape operation"""
-        x = torch.randn(2, 3, 4, device=self.backend)
+        x = torch.randn(2, 3, 4, device="{}:{}".format(self.backend, self.device_0))
         y = x.reshape(6, 4)
         self.assertEqual(y.device.type, self.backend)
         self.assertEqual(y.shape, torch.Size([6, 4]))
 
     def test_as_strided(self):
         """Test as_strided operation"""
-        x = torch.randn(3, 4, device=self.backend)
+        x = torch.randn(3, 4, device="{}:{}".format(self.backend, self.device_0))
         y = torch.as_strided(x, (2, 2), (4, 1), 1)
         self.assertEqual(y.device.type, self.backend)
         self.assertEqual(y.shape, torch.Size([2, 2]))
 
     def test_local_scalar_dense(self):
         """Test local scalar dense extraction"""
-        x = torch.tensor([5.0], device=self.backend)
+        x = torch.tensor([5.0], device="{}:{}".format(self.backend, self.device_0))
         scalar = x.item()
         self.assertEqual(scalar, 5.0)
 
     def test_set_tensor(self):
         """Test set_ operation with tensor source"""
-        x = torch.randn(3, 4, device=self.backend)
-        y = torch.empty(3, 4, device=self.backend)
+        x = torch.randn(3, 4, device="{}:{}".format(self.backend, self.device_0))
+        y = torch.empty(3, 4, device="{}:{}".format(self.backend, self.device_0))
         y.set_(x)
         self.assertEqual(y, x)
 
     def test_set_storage(self):
         """Test set_ operation with storage source"""
-        x = torch.randn(3, 4, device=self.backend)
+        x = torch.randn(3, 4, device="{}:{}".format(self.backend, self.device_0))
         storage = x.storage()
-        y = torch.empty(3, 4, device=self.backend)
+        y = torch.empty(3, 4, device="{}:{}".format(self.backend, self.device_0))
         y.set_(storage, 0, y.size())
         self.assertEqual(y, x)
 
@@ -455,10 +561,21 @@ class TestSTUBExtended(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def test_abs_contiguous(self):
         """Test abs operation with contiguous tensor"""
-        x = torch.randn(2, 3, dtype=torch.float32, device=self.backend)
+        x = torch.randn(
+            2,
+            3,
+            dtype=torch.float32,
+            device="{}:{}".format(self.backend, self.device_0),
+        )
         y = torch.abs(x)
         self.assertEqual(y.device.type, self.backend)
         self.assertTrue(torch.all(y >= 0))
@@ -466,7 +583,12 @@ class TestSTUBExtended(TestCase):
 
     def test_abs_non_contiguous(self):
         """Test abs operation with non-contiguous tensor"""
-        x = torch.randn(2, 3, dtype=torch.float32, device=self.backend)
+        x = torch.randn(
+            2,
+            3,
+            dtype=torch.float32,
+            device="{}:{}".format(self.backend, self.device_0),
+        )
         x_t = x.t()  # Transpose makes it non-contiguous
         y = torch.abs(x_t)
         self.assertEqual(y.device.type, self.backend)
@@ -474,7 +596,12 @@ class TestSTUBExtended(TestCase):
 
     def test_custom_abs(self):
         """Test custom abs operation"""
-        x = torch.randn(2, 3, dtype=torch.float32, device=self.backend)
+        x = torch.randn(
+            2,
+            3,
+            dtype=torch.float32,
+            device="{}:{}".format(self.backend, self.device_0),
+        )
         y = eval("torch.ops.{}.custom_abs(x)".format(self.backend))
         self.assertEqual(y.device.type, self.backend)
         self.assertTrue(torch.all(y >= 0))
@@ -482,7 +609,12 @@ class TestSTUBExtended(TestCase):
 
     def test_abs_out(self):
         """Test abs with output tensor"""
-        x = torch.randn(2, 3, dtype=torch.float32, device=self.backend)
+        x = torch.randn(
+            2,
+            3,
+            dtype=torch.float32,
+            device="{}:{}".format(self.backend, self.device_0),
+        )
         out = torch.empty_like(x)
         torch.abs(x, out=out)
         self.assertEqual(out.device.type, self.backend)
@@ -495,10 +627,22 @@ class TestQuantizationExtended(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def test_quantize_per_tensor_different_scales(self):
         """Test quantization with different scales"""
-        x = torch.randn(3, 4, 5, dtype=torch.float32, device=self.backend)
+        x = torch.randn(
+            3,
+            4,
+            5,
+            dtype=torch.float32,
+            device="{}:{}".format(self.backend, self.device_0),
+        )
 
         scale = 0.1
         zero_point = 10
@@ -510,14 +654,24 @@ class TestQuantizationExtended(TestCase):
 
     def test_quantize_per_tensor_quint8(self):
         """Test quantization with quint8 dtype"""
-        x = torch.randn(3, 4, dtype=torch.float32, device=self.backend)
+        x = torch.randn(
+            3,
+            4,
+            dtype=torch.float32,
+            device="{}:{}".format(self.backend, self.device_0),
+        )
         quantized = torch.quantize_per_tensor(x, 0.1, 128, torch.quint8)
         self.assertEqual(quantized.device.type, self.backend)
         self.assertEqual(quantized.dtype, torch.quint8)
 
     def test_dequantize(self):
         """Test dequantization"""
-        x = torch.randn(3, 4, dtype=torch.float32, device=self.backend)
+        x = torch.randn(
+            3,
+            4,
+            dtype=torch.float32,
+            device="{}:{}".format(self.backend, self.device_0),
+        )
         quantized = torch.quantize_per_tensor(x, 0.1, 10, torch.qint8)
         dequantized = quantized.dequantize()
         self.assertEqual(dequantized.device.type, self.backend)
@@ -528,10 +682,21 @@ class TestFallbackExtended(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def test_cpu_fallback_blocklist(self):
         """Test that abs is blocked from CPU fallback"""
-        x = torch.randn(2, 3, dtype=torch.float32, device=self.backend)
+        x = torch.randn(
+            2,
+            3,
+            dtype=torch.float32,
+            device="{}:{}".format(self.backend, self.device_0),
+        )
         # abs should work (it's implemented)
         y = torch.abs(x)
         self.assertEqual(y.device.type, self.backend)
@@ -543,8 +708,8 @@ class TestFallbackExtended(TestCase):
 
     def test_fallback_operations(self):
         """Test various fallback operations"""
-        x = torch.randn(3, 4, device=self.backend)
-        y = torch.randn(3, 4, device=self.backend)
+        x = torch.randn(3, 4, device="{}:{}".format(self.backend, self.device_0))
+        y = torch.randn(3, 4, device="{}:{}".format(self.backend, self.device_0))
 
         # Operations that should fallback to CPU
         z = torch.add(x, y)
@@ -555,7 +720,7 @@ class TestFallbackExtended(TestCase):
 
     def test_fallback_with_scalars(self):
         """Test fallback with scalar operations"""
-        x = torch.randn(3, 4, device=self.backend)
+        x = torch.randn(3, 4, device="{}:{}".format(self.backend, self.device_0))
         y = x + 1.0
         self.assertEqual(y.device.type, self.backend)
 
@@ -567,6 +732,12 @@ class TestSDPAExtended(NNTestCase):
     # class scope test settings for switching backend easily
     # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     @skipIfTorchDynamo()
     def test_fused_sdp_choice_with_mask(self):
@@ -577,10 +748,10 @@ class TestSDPAExtended(NNTestCase):
         q_cpu, k_cpu, v_cpu = make_tensor(shape), make_tensor(shape), make_tensor(shape)
         attn_mask = make_tensor((batch_size, num_heads, seq_len, seq_len))
 
-        q_privateuse1 = q_cpu.to(self.backend)
-        k_privateuse1 = k_cpu.to(self.backend)
-        v_privateuse1 = v_cpu.to(self.backend)
-        attn_mask_privateuse1 = attn_mask.to(self.backend)
+        q_privateuse1 = q_cpu.to("{}:{}".format(self.backend, self.device_0))
+        k_privateuse1 = k_cpu.to("{}:{}".format(self.backend, self.device_0))
+        v_privateuse1 = v_cpu.to("{}:{}".format(self.backend, self.device_0))
+        attn_mask_privateuse1 = attn_mask.to("{}:{}".format(self.backend, self.device_0))
 
         backend = torch._fused_sdp_choice(q_privateuse1, k_privateuse1, v_privateuse1, attn_mask_privateuse1)
         self.assertEqual(backend, SDPBackend.OVERRIDEABLE.value)
@@ -593,9 +764,9 @@ class TestSDPAExtended(NNTestCase):
         shape = SDPAShape(batch_size, num_heads, seq_len, head_dim)
         q_cpu, k_cpu, v_cpu = make_tensor(shape), make_tensor(shape), make_tensor(shape)
 
-        q_privateuse1 = q_cpu.to(self.backend)
-        k_privateuse1 = k_cpu.to(self.backend)
-        v_privateuse1 = v_cpu.to(self.backend)
+        q_privateuse1 = q_cpu.to("{}:{}".format(self.backend, self.device_0))
+        k_privateuse1 = k_cpu.to("{}:{}".format(self.backend, self.device_0))
+        v_privateuse1 = v_cpu.to("{}:{}".format(self.backend, self.device_0))
 
         output = torch.nn.functional.scaled_dot_product_attention(
             q_privateuse1,
@@ -616,9 +787,9 @@ class TestSDPAExtended(NNTestCase):
         shape = SDPAShape(batch_size, num_heads, seq_len, head_dim)
         q_cpu, k_cpu, v_cpu = make_tensor(shape), make_tensor(shape), make_tensor(shape)
 
-        q_privateuse1 = q_cpu.to(self.backend)
-        k_privateuse1 = k_cpu.to(self.backend)
-        v_privateuse1 = v_cpu.to(self.backend)
+        q_privateuse1 = q_cpu.to("{}:{}".format(self.backend, self.device_0))
+        k_privateuse1 = k_cpu.to("{}:{}".format(self.backend, self.device_0))
+        v_privateuse1 = v_cpu.to("{}:{}".format(self.backend, self.device_0))
 
         output = torch.nn.functional.scaled_dot_product_attention(
             q_privateuse1,
@@ -636,10 +807,16 @@ class TestCustomAutogradFunctions(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel", "cuda", "cpu", etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def test_custom_autograd_fn_returns_self_basic(self):
         """Test basic usage of custom_autograd_fn_returns_self"""
-        x = torch.randn(4, device=self.backend, requires_grad=True)
+        x = torch.randn(4, device="{}:{}".format(self.backend, self.device_0), requires_grad=True)
         y = eval("torch.ops.{}.custom_autograd_fn_returns_self(x)".format(self.backend))
 
         # Should return the same tensor
@@ -655,7 +832,7 @@ class TestCustomAutogradFunctions(TestCase):
 
     def test_custom_autograd_fn_aliasing_basic(self):
         """Test basic usage of custom_autograd_fn_aliasing"""
-        x = torch.randn(4, device=self.backend, requires_grad=True)
+        x = torch.randn(4, device="{}:{}".format(self.backend, self.device_0), requires_grad=True)
         y = eval("torch.ops.{}.custom_autograd_fn_aliasing(x)".format(self.backend))
 
         # Should return a view of the same tensor
@@ -671,14 +848,14 @@ class TestCustomAutogradFunctions(TestCase):
 
     def test_custom_autograd_fn_returns_self_no_grad(self):
         """Test custom_autograd_fn_returns_self without requires_grad"""
-        x = torch.randn(4, device=self.backend, requires_grad=False)
+        x = torch.randn(4, device="{}:{}".format(self.backend, self.device_0), requires_grad=False)
         y = eval("torch.ops.{}.custom_autograd_fn_returns_self(x)".format(self.backend))
         self.assertEqual(x, y)
         self.assertFalse(y.requires_grad)
 
     def test_custom_autograd_fn_aliasing_no_grad(self):
         """Test custom_autograd_fn_aliasing without requires_grad"""
-        x = torch.randn(4, device=self.backend, requires_grad=False)
+        x = torch.randn(4, device="{}:{}".format(self.backend, self.device_0), requires_grad=False)
         y = eval("torch.ops.{}.custom_autograd_fn_aliasing(x)".format(self.backend))
         self.assertEqual(x.shape, y.shape)
         self.assertFalse(y.requires_grad)

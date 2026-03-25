@@ -13,12 +13,18 @@ class TestDevice(TestCase):
     # class scope test settings for switching backend easily
     # example: "spel" & torch.spel, "cuda" & torch.cuda, etc.
     backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
     import torch.spel as torch_dev
+
+    # Get device indices for spel_openreg backend from the mapping
+    openreg_devices = [idx for idx, name in backend_mapping.items() if name == "spel_openreg"]
+    device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
+    device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
     def test_device_count(self):
         """Test device count query"""
         count = torch.accelerator.device_count()
-        self.assertEqual(count, 2)
+        self.assertEqual(count, 4)
 
     def test_device_switch(self):
         """Test switching between devices"""
@@ -42,10 +48,10 @@ class TestDevice(TestCase):
     def test_invalid_device_index(self):
         """Test error handling for invalid device index"""
         with self.assertRaisesRegex(RuntimeError, "The device index is out of range"):
-            torch.accelerator.set_device_index(2)
+            torch.accelerator.set_device_index(4)
 
     def test_device_capability(self):
-        capability = torch.accelerator.get_device_capability("{}:0".format(self.backend))
+        capability = torch.accelerator.get_device_capability("{}:{}".format(self.backend, self.device_0))
         supported_dtypes = capability["supported_dtypes"]
         expected_dtypes = get_all_dtypes(include_complex32=True, include_qint=True)
 
@@ -53,9 +59,9 @@ class TestDevice(TestCase):
 
     def test_device_properties(self):
         """Test device properties"""
-        device = torch.device("{}:0".format(self.backend))
+        device = torch.device("{}:{}".format(self.backend, self.device_0))
         self.assertEqual(device.type, self.backend)
-        self.assertEqual(device.index, 0)
+        self.assertEqual(device.index, self.device_0)
 
         device = torch.device(self.backend)
         self.assertEqual(device.type, self.backend)
@@ -66,16 +72,16 @@ class TestDevice(TestCase):
         x = torch.randn(2, 3, device=self.backend)
         self.assertEqual(x.device.type, self.backend)
 
-        x = torch.randn(2, 3, device="{}:1".format(self.backend))
+        x = torch.randn(2, 3, device="{}:{}".format(self.backend, self.device_1))
         self.assertEqual(x.device.type, self.backend)
-        self.assertEqual(x.device.index, 1)
+        self.assertEqual(x.device.index, self.device_1)
 
     def test_device_guard(self):
         """Test device guard context manager"""
         original_device = torch.accelerator.current_device_index()
 
-        with torch.accelerator.device_index(1):
-            self.assertEqual(torch.accelerator.current_device_index(), 1)
+        with torch.accelerator.device_index(self.device_1):
+            self.assertEqual(torch.accelerator.current_device_index(), self.device_1)
 
         self.assertEqual(torch.accelerator.current_device_index(), original_device)
 
@@ -83,13 +89,13 @@ class TestDevice(TestCase):
         """Test that device switch persists across operations"""
         old_index = torch.accelerator.current_device_index()
         try:
-            torch.accelerator.set_device_index(1)
+            torch.accelerator.set_device_index(self.device_1)
 
             x = torch.randn(2, 3, device=self.backend)
-            self.assertEqual(x.device.index, 1)
+            self.assertEqual(x.device.index, self.device_1)
 
             y = torch.randn(3, 3, device=self.backend)
-            self.assertEqual(y.device.index, 1)
+            self.assertEqual(y.device.index, self.device_1)
         finally:
             # reset default device index
             torch.accelerator.set_device_index(old_index)
@@ -97,7 +103,7 @@ class TestDevice(TestCase):
     def test_device_count_consistency(self):
         """Test device count consistency"""
         count = torch.accelerator.device_count()
-        self.assertEqual(count, 2)
+        self.assertEqual(count, 4)
 
         # Test that we can access all devices
         for i in range(count):

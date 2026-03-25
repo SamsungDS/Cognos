@@ -11,20 +11,22 @@ file(GLOB_RECURSE SOURCE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/csrc/*.cpp"
 )
 
+list(APPEND SOURCE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/openreg_backend.cpp")
+
 add_library(${LIBRARY_NAME} SHARED ${SOURCE_FILES})
 
-target_include_directories(${LIBRARY_NAME} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-
-install(TARGETS ${LIBRARY_NAME}
-    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}
+target_include_directories(${LIBRARY_NAME} PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    "${CMAKE_CURRENT_SOURCE_DIR}/../.."
 )
 
 if(USE_TEST)
     enable_testing()
 
-    include(${CMAKE_CURRENT_LIST_DIR}/cmake/GTestTargets.cmake)
+    # Use centralized gtest setup from repo root
+    if(NOT TARGET gtest)
+        include(${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/GTestTargets.cmake)
+    endif()
 
     file(GLOB_RECURSE TEST_FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp"

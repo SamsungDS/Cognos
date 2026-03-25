@@ -1,5 +1,6 @@
 #include "SpelDeviceAllocator.h"
 #include "SpelFunctions.h"
+#include "SpelRegistry.h"
 
 #include <c10/util/Exception.h>
 #include <c10/util/irange.h>
@@ -10,7 +11,6 @@ namespace c10::spel {
 
 constexpr size_t kAggregate = static_cast<size_t>(StatType::AGGREGATE);
 
-
 DeviceMemoryAllocator::DeviceMemoryAllocator(c10::DeviceIndex device_index)
     : device_index_(device_index) {}
 
@@ -19,241 +19,233 @@ void* DeviceMemoryAllocator::malloc(size_t nbytes) {
     return nullptr;
   }
 
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  // Get backend for this device
+  const auto& mapping = ::spel::device_lookup(static_cast<int>(device_index_));
+  SpelBackendDescriptor const* backend = mapping.backend;
+  int local_device_idx = mapping.local_idx;
 
   void* data = nullptr;
-  auto ret = orMalloc(&data, nbytes);
-
+  auto status = backend->memory_ops.spel_malloc(&data, nbytes);
   TORCH_CHECK(
-      ret == orSuccess && data != nullptr,
+      status == SPEL_STATUS_SUCCESS && data != nullptr,
       "Failed to allocate ",
       nbytes,
       " bytes on spel device ",
       device_index_,
-      ". ",
+      " (backend: ",
+      backend->backend_name,
+      ", local device: ",
+      local_device_idx,
+      "). ",
       "Allocated: ",
-      stats_.allocated_bytes[0].current,
+      stats_.allocated_bytes[kAggregate].current.load(),
       " bytes, ",
       "Reserved: ",
-      stats_.reserved_bytes[0].current,
+      stats_.reserved_bytes[kAggregate].current.load(),
       " bytes");
 
-  // Track allocation size for proper deallocation statistics
-  allocation_sizes_[data] = nbytes;
-
-  // Update statistics
+  // Lock-free stats update using atomics
   stats_.allocated_bytes[kAggregate].increase(nbytes);
   stats_.reserved_bytes[kAggregate].increase(nbytes);
-  stats_.num_device_alloc++;
+  stats_.num_device_alloc.fetch_add(1);
 
   return data;
 }
 
-void DeviceMemoryAllocator::free(void* ptr) {
+void DeviceMemoryAllocator::free(void* ptr, size_t nbytes) {
   if (!ptr) {
     return;
   }
 
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  // Get backend for this device
+  const auto& mapping = ::spel::device_lookup(static_cast<int>(device_index_));
+  SpelBackendDescriptor const* backend = mapping.backend;
 
-  auto ret = orFree(ptr);
-
-  if (ret == orSuccess) {
-    auto it = allocation_sizes_.find(ptr);
-    if (it != allocation_sizes_.end()) {
-      size_t nbytes = it->second;
-
+  SpelStatus ret = backend->memory_ops.spel_free(ptr);
+  if (ret == SPEL_STATUS_SUCCESS) {
+    // Lock-free stats update using atomics
+    // If nbytes is provided, update byte counters
+    if (nbytes > 0) {
       stats_.allocated_bytes[kAggregate].decrease(nbytes);
       stats_.reserved_bytes[kAggregate].decrease(nbytes);
-      stats_.num_device_free++;
-
-      allocation_sizes_.erase(it);
-    } else {
-      TORCH_WARN(
-          "Successfully freed Spel memory pointer ",
-          ptr,
-          " on device ",
-          device_index_,
-          " that was not tracked by the allocator. "
-          "Statistics may be inaccurate.");
     }
+    stats_.num_device_free.fetch_add(1);
   } else {
-    // orFree failed
-    auto it = allocation_sizes_.find(ptr);
-    if (it != allocation_sizes_.end()) {
-      TORCH_WARN(
-          "orFree failed for tracked pointer ",
-          ptr,
-          " with size ",
-          it->second,
-          " bytes on device ",
-          device_index_,
-          ". Return code: ",
-          ret,
-          ". Keeping tracking record - this may indicate a double-free or invalid pointer.");
-    } else {
-      TORCH_WARN(
-          "orFree failed for untracked pointer ",
-          ptr,
-          " on device ",
-          device_index_,
-          ". Return code: ",
-          ret,
-          ". This likely indicates a double-free or invalid pointer.");
-    }
+    TORCH_WARN(
+        "Backend free failed for pointer ",
+        ptr,
+        " on device ",
+        device_index_,
+        ". Return code: ",
+        ret)
   }
 }
 
 c10::CachingDeviceAllocator::DeviceStats DeviceMemoryAllocator::getStats() {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  return stats_;
+  return stats_.toDeviceStats();
 }
 
 void DeviceMemoryAllocator::resetAccumulatedStats() {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-
-  // Reset accumulated statistics for all StatTypes
-  for (const auto stat_type :
-       c10::irange(static_cast<size_t>(StatType::NUM_TYPES))) {
-    stats_.allocated_bytes[stat_type].reset_accumulated();
-    stats_.reserved_bytes[stat_type].reset_accumulated();
-    stats_.active_bytes[stat_type].reset_accumulated();
-    stats_.inactive_split_bytes[stat_type].reset_accumulated();
-    stats_.requested_bytes[stat_type].reset_accumulated();
-  }
-
-  stats_.num_alloc_retries = 0;
-  stats_.num_ooms = 0;
-  stats_.num_sync_all_streams = 0;
-  stats_.num_device_alloc = 0;
-  stats_.num_device_free = 0;
+  stats_.resetAccumulated();
 }
 
 void DeviceMemoryAllocator::resetPeakStats() {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-
-  // Reset peak statistics for all StatTypes
-  for (const auto stat_type :
-       c10::irange(static_cast<size_t>(StatType::NUM_TYPES))) {
-    stats_.allocated_bytes[stat_type].reset_peak();
-    stats_.reserved_bytes[stat_type].reset_peak();
-    stats_.active_bytes[stat_type].reset_peak();
-    stats_.inactive_split_bytes[stat_type].reset_peak();
-    stats_.requested_bytes[stat_type].reset_peak();
-  }
-
-  stats_.oversize_allocations.reset_peak();
-  stats_.oversize_segments.reset_peak();
+  stats_.resetPeak();
 }
 
 namespace {
 
+// Global allocator instance registered with PyTorch
 SpelDeviceAllocator g_allocator;
 
-void deleteSpelMemory(void* ptr) {
-  g_allocator.freeMemory(ptr);
+/**
+ * @brief Custom deleter for Spel memory, called when DataPtr is destroyed.
+ */
+void deleteSpelMemory(void* ctx) {
+  if (!ctx) {
+    return;
+  }
+
+  // Extract the AllocationContext that was embedded in the DataPtr
+  auto* alloc_ctx = static_cast<AllocationContext*>(ctx);
+  void* raw_ptr = alloc_ctx->raw_ptr;
+  size_t nbytes = alloc_ctx->nbytes;
+  c10::DeviceIndex device_index = alloc_ctx->device_index;
+
+  // Free through the per-device allocator to update statistics properly
+  g_allocator.freeMemoryOnDevice(device_index, raw_ptr, nbytes);
+
+  // Delete the AllocationContext struct itself
+  delete alloc_ctx;
 }
 
-}
+} // namespace
 
 SpelDeviceAllocator::SpelDeviceAllocator() {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  const auto device_count = c10::spel::device_count();
-  device_allocators_.resize(device_count);
-  for (const auto i : c10::irange(device_count)) {
-    device_allocators_[i] = std::make_unique<DeviceMemoryAllocator>(i);
-  }
+  // Don't initialize device_allocators_ here - do it lazily
+  // to avoid calling device_count() before backends are initialized
 }
 
+void SpelDeviceAllocator::ensure_initialized() {
+  std::call_once(init_flag_, [this]() {
+    auto const& reg = ::spel::get_spel_registry();
+    TORCH_CHECK(
+        reg.is_initialized(),
+        "SPEL registry not initialized. "
+        "Ensure 'import torch_spel' has been called before using the device.");
+    const auto total = reg.device_count();
+    device_allocators_.resize(static_cast<size_t>(total));
+    for (const auto i : c10::irange(total)) {
+      device_allocators_[i] = std::make_unique<DeviceMemoryAllocator>(i);
+    }
+  });
+}
 
 at::DataPtr SpelDeviceAllocator::allocate(size_t nbytes) {
-  int current_device_index = -1;
-  auto ret = orGetDevice(&current_device_index);
-  TORCH_CHECK(ret == orSuccess, "Failed to get current Spel device");
+  ensure_initialized();
 
-  auto curr_device =
-      c10::Device(c10::DeviceType::PrivateUse1, current_device_index);
+  auto current_device_index = static_cast<int>(c10::spel::current_device());
+
+  auto curr_device = c10::Device(
+      c10::DeviceType::PrivateUse1,
+      static_cast<c10::DeviceIndex>(current_device_index));
 
   void* data = nullptr;
+  AllocationContext* ctx = nullptr;
+
   if (nbytes > 0) {
     // Allocate memory via device-specific allocator
     data = device_allocators_[current_device_index]->malloc(nbytes);
 
-    // Track which device owns this pointer
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    allocated_blocks_[data] = current_device_index;
+    // Create AllocationContext and embed it in the DataPtr
+    // The context will be passed to the deleter when DataPtr is destroyed
+    ctx = new AllocationContext(
+        data, static_cast<c10::DeviceIndex>(current_device_index), nbytes);
   }
 
-  return {data, data, &deleteSpelMemory, curr_device};
+  // DataPtr takes ownership of ctx via the custom deleter
+  // When the DataPtr is destroyed, deleteSpelMemory(ctx) will be called
+  return {data, ctx, &deleteSpelMemory, curr_device};
 }
 
 at::DeleterFnPtr SpelDeviceAllocator::raw_deleter() const {
   return &deleteSpelMemory;
 }
 
+/**
+ * copy_data is only called explicitly when cloning a tensor, meaning
+ * we can assume the device type/index is the same when copy_data is
+ * called. Eventually, we can add a check for pointer device properties
+ * to be safe.
+ */
 void SpelDeviceAllocator::copy_data(
     void* dest,
     const void* src,
     std::size_t count) const {
-  auto ret = orMemcpy(dest, src, count, orMemcpyDeviceToDevice);
-  TORCH_CHECK(
-      ret == orSuccess, "Failed to copy ", count, " bytes on spel device");
+  // Get backend for destination device
+  auto const& registry = ::spel::get_spel_registry();
+  const auto& mapping =
+      registry.lookup(static_cast<int>(c10::spel::current_device()));
+  SpelBackendDescriptor const* backend = mapping.backend;
+
+  if (backend->memory_ops.spel_memcpy) {
+    // copy_data is only used for device-to-device copy
+    auto status =
+        backend->memory_ops.spel_memcpy(dest, src, count, SPEL_MEMCPY_D2D);
+    TORCH_CHECK(
+        status == SPEL_STATUS_SUCCESS,
+        "Failed to copy ",
+        count,
+        " bytes on spel device (backend: ",
+        backend->backend_name,
+        ")");
+  } else {
+    TORCH_CHECK(
+        false,
+        "Backend ",
+        backend->backend_name,
+        " does not implement spel_memcpy");
+  }
 }
 
 bool SpelDeviceAllocator::initialized() {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
   return !device_allocators_.empty();
 }
 
 void SpelDeviceAllocator::freeMemory(void* ptr) {
+  // This method is no longer needed with the context-based approach.
+  // The AllocationContext embedded in the DataPtr handles deallocation
+  // when the DataPtr is destroyed via the custom deleter.
+  // Kept for API compatibility only.
   if (!ptr) {
     return;
   }
-
-  // Try to find which device owns this pointer
-  c10::DeviceIndex device_index = -1;
-  bool found_in_map = false;
-
-  {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    auto it = allocated_blocks_.find(ptr);
-    if (it != allocated_blocks_.end()) {
-      device_index = it->second;
-      allocated_blocks_.erase(it);
-      found_in_map = true;
-    }
-  }
-
-  if (found_in_map) {
-    // Pointer was tracked - free via device-specific allocator with stats
-    device_allocators_[device_index]->free(ptr);
-  } else {
-    // Pointer not tracked - might be already freed by storage or other path
-    // Try to free it directly via orFree without updating statistics
-    auto ret = orFree(ptr);
-
-    // Only warn if orFree actually failed (not just "not found")
-    // In Spel's case, orFree returns orErrorUnknown if pointer not in registry
-    // which is expected for already-freed memory
-    if (ret != orSuccess && ret != orErrorUnknown) {
-      TORCH_WARN(
-          "orFree failed for untracked Spel memory pointer ",
-          ptr,
-          ". Error code: ", ret);
-    }
-  }
+  TORCH_WARN(
+      "freeMemory() called directly - this is deprecated. ",
+      "The DataPtr deleter handles deallocation automatically.")
 }
 
-c10::CachingDeviceAllocator::DeviceStats SpelDeviceAllocator::
-    getDeviceStats(c10::DeviceIndex device) {
+void SpelDeviceAllocator::freeMemoryOnDevice(
+    c10::DeviceIndex device_index,
+    void* ptr,
+    size_t nbytes) {
+  ensure_initialized();
+  device_allocators_[device_index]->free(ptr, nbytes);
+}
+
+c10::CachingDeviceAllocator::DeviceStats SpelDeviceAllocator::getDeviceStats(
+    c10::DeviceIndex device) {
+  ensure_initialized();
   return device_allocators_[device]->getStats();
 }
 
 void SpelDeviceAllocator::resetAccumulatedStats(c10::DeviceIndex device) {
+  ensure_initialized();
   device_allocators_[device]->resetAccumulatedStats();
 }
 
 void SpelDeviceAllocator::resetPeakStats(c10::DeviceIndex device) {
+  ensure_initialized();
   device_allocators_[device]->resetPeakStats();
 }
 
@@ -262,12 +254,12 @@ void SpelDeviceAllocator::emptyCache(MempoolId_t mempool_id) {
   // TODO: When caching is implemented, release all free blocks here
 }
 
-void SpelDeviceAllocator::recordStream(
-    const DataPtr& ptr,
-    c10::Stream stream) {
+void SpelDeviceAllocator::recordStream(const DataPtr& ptr, c10::Stream stream) {
   // Spel doesn't track stream usage yet
-  // TODO: When stream support is added, track which streams are using this pointer
+  // TODO: When stream support is added, track which streams are using this
+  // pointer
 }
+
 // ============ Global Registration ============
 
 REGISTER_ALLOCATOR(c10::DeviceType::PrivateUse1, &g_allocator);
