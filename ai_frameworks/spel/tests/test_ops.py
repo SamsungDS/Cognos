@@ -150,6 +150,7 @@ class TestSTUB(TestCase):
     device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
     device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
+    @unittest.skip("Skipping abs stub test, not registering abs stub anymore")
     def test_backend_dispatchstub(self):
         """Test backend dispatch stub for abs operation"""
         x_cpu = torch.randn(2, 2, 3, dtype=torch.float32, device="cpu")
@@ -568,6 +569,7 @@ class TestSTUBExtended(TestCase):
     device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
     device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
+    @unittest.skip("Skipping abs stub test, not registering abs stub anymore")
     def test_abs_contiguous(self):
         """Test abs operation with contiguous tensor"""
         x = torch.randn(
@@ -581,6 +583,7 @@ class TestSTUBExtended(TestCase):
         self.assertTrue(torch.all(y >= 0))
         self.assertEqual(y.shape, x.shape)
 
+    @unittest.skip("Skipping abs stub test, not registering abs stub anymore")
     def test_abs_non_contiguous(self):
         """Test abs operation with non-contiguous tensor"""
         x = torch.randn(
@@ -607,6 +610,7 @@ class TestSTUBExtended(TestCase):
         self.assertTrue(torch.all(y >= 0))
         self.assertEqual(y.shape, x.shape)
 
+    @unittest.skip("Skipping abs stub test, not registering abs stub anymore")
     def test_abs_out(self):
         """Test abs with output tensor"""
         x = torch.randn(
@@ -689,6 +693,7 @@ class TestFallbackExtended(TestCase):
     device_0 = openreg_devices[0] if len(openreg_devices) > 0 else None
     device_1 = openreg_devices[1] if len(openreg_devices) > 1 else None
 
+    @unittest.skip("Skipping blocklist test, removed abs block")
     def test_cpu_fallback_blocklist(self):
         """Test that abs is blocked from CPU fallback"""
         x = torch.randn(
@@ -859,6 +864,184 @@ class TestCustomAutogradFunctions(TestCase):
         y = eval("torch.ops.{}.custom_autograd_fn_aliasing(x)".format(self.backend))
         self.assertEqual(x.shape, y.shape)
         self.assertFalse(y.requires_grad)
+
+
+class TestComputeOps(TestCase):
+    backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    # Get device indices for spel_cmmdc_sim backend from the mapping
+    cmmdc_sim_devices = [idx for idx, name in backend_mapping.items() if name == "spel_cmmdc_sim"]
+    device_0 = cmmdc_sim_devices[0] if len(cmmdc_sim_devices) > 0 else None
+
+    def test_mm_out(self):
+        """Test mm.out with device, shape, and dtype checks"""
+        torch.manual_seed(1337)
+        x = torch.randn(2, 3, dtype=torch.float32, device=self.device_0)
+        y = torch.randn(3, 4, dtype=torch.float32, device=self.device_0)
+        out = torch.empty(2, 4, dtype=torch.float32, device=self.device_0)
+
+        # Matmul is composite, 2d matmul will come to aten::mm.out
+        torch.matmul(x, y, out=out)
+
+        # Verify output tensor is on the correct spel device
+        self.assertEqual(out.device.type, self.backend)
+        self.assertEqual(out.device.index, self.device_0)
+
+        # Verify output shape is correct (MxK @ KxN = MxN)
+        self.assertEqual(out.shape, torch.Size([2, 4]))
+
+        # Verify dtype is preserved
+        self.assertEqual(out.dtype, torch.float32)
+
+        # Verify result
+        x_cpu = x.cpu()
+        y_cpu = y.cpu()
+        out_cpu = out.cpu()
+
+        torch.matmul(x_cpu, y_cpu, out=out_cpu)
+        torch.testing.assert_close(out.cpu(), out_cpu)
+
+    def test_mm_out_dtypes(self):
+        """Test mm.out with unsupported dtype, should fallback to cpu and work"""
+        torch.manual_seed(1337)
+        x = torch.randn(2, 3, dtype=torch.float16, device=self.device_0)
+        y = torch.randn(3, 4, dtype=torch.float16, device=self.device_0)
+        out = torch.empty(2, 4, dtype=torch.float16, device=self.device_0)
+
+        # Matmul is composite, 2d matmul will come to aten::mm.out
+        torch.matmul(x, y, out=out)
+
+        # Verify output tensor is on the correct spel device
+        self.assertEqual(out.device.type, self.backend)
+        self.assertEqual(out.device.index, self.device_0)
+
+        # Verify output shape is correct (MxK @ KxN = MxN)
+        self.assertEqual(out.shape, torch.Size([2, 4]))
+
+        # Verify dtype is preserved, through cpu fallback
+        self.assertEqual(out.dtype, torch.float16)
+
+    def test_mm_out_bfloat16(self):
+        """Test mm.out with bfloat16 dtype, should fallback to cpu"""
+        torch.manual_seed(1337)
+        x = torch.randn(2, 3, dtype=torch.bfloat16, device=self.device_0)
+        y = torch.randn(3, 4, dtype=torch.bfloat16, device=self.device_0)
+        out = torch.empty(2, 4, dtype=torch.bfloat16, device=self.device_0)
+
+        torch.matmul(x, y, out=out)
+
+        self.assertEqual(out.device.type, self.backend)
+        self.assertEqual(out.device.index, self.device_0)
+        self.assertEqual(out.shape, torch.Size([2, 4]))
+        self.assertEqual(out.dtype, torch.bfloat16)
+
+    def test_mm_out_float64(self):
+        """Test mm.out with float64 dtype, should fallback to cpu"""
+        torch.manual_seed(1337)
+        x = torch.randn(2, 3, dtype=torch.float64, device=self.device_0)
+        y = torch.randn(3, 4, dtype=torch.float64, device=self.device_0)
+        out = torch.empty(2, 4, dtype=torch.float64, device=self.device_0)
+
+        torch.matmul(x, y, out=out)
+
+        self.assertEqual(out.device.type, self.backend)
+        self.assertEqual(out.device.index, self.device_0)
+        self.assertEqual(out.shape, torch.Size([2, 4]))
+        self.assertEqual(out.dtype, torch.float64)
+
+    def test_mm_out_uint8(self):
+        """Test mm.out with uint8 dtype, should fallback to cpu"""
+        x = torch.randint(0, 10, (2, 3), dtype=torch.uint8, device=self.device_0)
+        y = torch.randint(0, 10, (3, 4), dtype=torch.uint8, device=self.device_0)
+        out = torch.empty(2, 4, dtype=torch.uint8, device=self.device_0)
+
+        torch.matmul(x, y, out=out)
+
+        self.assertEqual(out.device.type, self.backend)
+        self.assertEqual(out.device.index, self.device_0)
+        self.assertEqual(out.shape, torch.Size([2, 4]))
+        self.assertEqual(out.dtype, torch.uint8)
+
+    def test_mm_out_int8(self):
+        """Test mm.out with int8 dtype, should fallback to cpu"""
+        x = torch.randint(-10, 10, (2, 3), dtype=torch.int8, device=self.device_0)
+        y = torch.randint(-10, 10, (3, 4), dtype=torch.int8, device=self.device_0)
+        out = torch.empty(2, 4, dtype=torch.int8, device=self.device_0)
+
+        torch.matmul(x, y, out=out)
+
+        self.assertEqual(out.device.type, self.backend)
+        self.assertEqual(out.device.index, self.device_0)
+        self.assertEqual(out.shape, torch.Size([2, 4]))
+        self.assertEqual(out.dtype, torch.int8)
+
+    def test_mm_out_int16(self):
+        """Test mm.out with int16 dtype, should fallback to cpu"""
+        x = torch.randint(-100, 100, (2, 3), dtype=torch.int16, device=self.device_0)
+        y = torch.randint(-100, 100, (3, 4), dtype=torch.int16, device=self.device_0)
+        out = torch.empty(2, 4, dtype=torch.int16, device=self.device_0)
+
+        torch.matmul(x, y, out=out)
+
+        self.assertEqual(out.device.type, self.backend)
+        self.assertEqual(out.device.index, self.device_0)
+        self.assertEqual(out.shape, torch.Size([2, 4]))
+        self.assertEqual(out.dtype, torch.int16)
+
+    def test_mm_out_int32(self):
+        """Test mm.out with int32 dtype, should fallback to cpu"""
+        x = torch.randint(-1000, 1000, (2, 3), dtype=torch.int32, device=self.device_0)
+        y = torch.randint(-1000, 1000, (3, 4), dtype=torch.int32, device=self.device_0)
+        out = torch.empty(2, 4, dtype=torch.int32, device=self.device_0)
+
+        torch.matmul(x, y, out=out)
+
+        self.assertEqual(out.device.type, self.backend)
+        self.assertEqual(out.device.index, self.device_0)
+        self.assertEqual(out.shape, torch.Size([2, 4]))
+        self.assertEqual(out.dtype, torch.int32)
+
+    def test_mm_out_int64(self):
+        """Test mm.out with int64 dtype, should fallback to cpu"""
+        x = torch.randint(-10000, 10000, (2, 3), dtype=torch.int64, device=self.device_0)
+        y = torch.randint(-10000, 10000, (3, 4), dtype=torch.int64, device=self.device_0)
+        out = torch.empty(2, 4, dtype=torch.int64, device=self.device_0)
+
+        torch.matmul(x, y, out=out)
+
+        self.assertEqual(out.device.type, self.backend)
+        self.assertEqual(out.device.index, self.device_0)
+        self.assertEqual(out.shape, torch.Size([2, 4]))
+        self.assertEqual(out.dtype, torch.int64)
+
+    def test_mm_out_square_matrices(self):
+        """Test mm.out with square matrix multiplication"""
+        torch.manual_seed(1337)
+
+        x = torch.randn(5, 5, dtype=torch.float32, device=self.device_0)
+        y = torch.randn(5, 5, dtype=torch.float32, device=self.device_0)
+        out = torch.empty(5, 5, dtype=torch.float32, device=self.device_0)
+
+        torch.matmul(x, y, out=out)
+
+        self.assertEqual(out.shape, torch.Size([5, 5]))
+        self.assertEqual(out.dtype, torch.float32)
+        self.assertEqual(out.device.type, self.backend)
+
+    def test_mm_out_large_matrices(self):
+        """Test mm.out with larger matrices"""
+        torch.manual_seed(1337)
+
+        x = torch.randn(64, 128, dtype=torch.float32, device=self.device_0)
+        y = torch.randn(128, 256, dtype=torch.float32, device=self.device_0)
+        out = torch.empty(64, 256, dtype=torch.float32, device=self.device_0)
+
+        torch.matmul(x, y, out=out)
+
+        self.assertEqual(out.shape, torch.Size([64, 256]))
+        self.assertEqual(out.dtype, torch.float32)
+        self.assertEqual(out.device.type, self.backend)
 
 
 if __name__ == "__main__":

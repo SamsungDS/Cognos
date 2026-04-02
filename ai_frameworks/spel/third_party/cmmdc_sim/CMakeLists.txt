@@ -10,6 +10,7 @@ set(CMAKE_CXX_VISIBILITY_PRESET default)
 add_library(${LIBRARY_NAME} SHARED
             ${CMAKE_CURRENT_SOURCE_DIR}/csrc/device.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/csrc/memory.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/csrc/compute.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/cmmdc_sim_backend.cpp)
 
 target_include_directories(${LIBRARY_NAME} PUBLIC

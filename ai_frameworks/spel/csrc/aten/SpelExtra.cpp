@@ -14,8 +14,7 @@ at::Tensor wrapper_quantize_per_tensor(
     double scale,
     int64_t zero_point,
     at::ScalarType dtype) {
-  return at::native::spel::quantize_per_tensor(
-      self, scale, zero_point, dtype);
+  return at::native::spel::quantize_per_tensor(self, scale, zero_point, dtype);
 }
 
 int64_t wrapper__fused_sdp_choice(
@@ -134,7 +133,7 @@ at::Tensor wrapper_custom_abs(at::Tensor x) {
 using namespace at::native;
 // Registration via STUB
 // LITERALINCLUDE START: STUB DEFAULT
-REGISTER_PRIVATEUSE1_DISPATCH(abs_stub, &wrapper_abs_stub);
+// REGISTER_PRIVATEUSE1_DISPATCH(abs_stub, &wrapper_abs_stub);
 REGISTER_PRIVATEUSE1_DISPATCH(
     quantize_tensor_per_tensor_affine_stub,
     &wrapper_quantize_tensor_per_tensor_affine_stub);
@@ -163,7 +162,7 @@ TORCH_LIBRARY_IMPL(aten, PrivateUse1, m) {
    abs.default is designed to redirect directly to abs.out, which calls
    abs_stub.
   */
-  m.impl("abs.out", &wrapper_abs_out);
+  // m.impl("abs.out", &wrapper_abs_out);
   m.impl("quantize_per_tensor", &wrapper_quantize_per_tensor);
   m.impl("_fused_sdp_choice", &wrapper__fused_sdp_choice);
   m.impl(

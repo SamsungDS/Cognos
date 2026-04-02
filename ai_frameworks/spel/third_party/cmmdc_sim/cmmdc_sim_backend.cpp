@@ -236,15 +236,10 @@ static SpelStatus cmmdc_sim_mul(
   return SPEL_STATUS_NOT_IMPLEMENTED;
 }
 
-static SpelStatus cmmdc_sim_mm(
+extern SpelStatus cmmdc_sim_mm(
     const SpelTensorDesc* a,
     const SpelTensorDesc* b,
-    SpelTensorDesc* out) {
-  (void)a;
-  (void)b;
-  (void)out;
-  return SPEL_STATUS_NOT_IMPLEMENTED;
-}
+    SpelTensorDesc* out);
 
 static SpelStatus cmmdc_sim_mean(
     const SpelTensorDesc* input,
