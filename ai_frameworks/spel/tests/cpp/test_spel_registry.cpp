@@ -10,6 +10,7 @@
 #include <include/spel_backend_interface.h>
 
 // Include mock backend helpers for testing
+#include "mock_backends/failure_backend.h"
 #include "mock_backends/mock_backend.h"
 
 // Test fixture that provides access to the registry without global
@@ -409,4 +410,109 @@ TEST_F(SpelRegistryValidationTest, BackendMissingFree_IsRejected) {
 
   // Verify the backend was not added
   EXPECT_EQ(local_registry.device_count(), 0);
+}
+
+// ============================================================================
+// Tests for init/shutdown and device_count failure paths
+// ============================================================================
+
+// Test: Backend that fails init is rejected and shutdown is not called
+TEST_F(SpelRegistryValidationTest, BackendInitFails_IsRejected) {
+  using namespace spel::testing;
+
+  reset_state();
+
+  auto desc = make_init_failing_backend("init_fail_backend", 1);
+  local_registry.register_backend("init_fail_backend", &desc);
+  local_registry.initialize_backends();
+
+  // Backend should not be added due to init failure
+  EXPECT_EQ(local_registry.device_count(), 0);
+}
+
+// Test: Backend that succeeds init but fails device_count is rejected
+// and shutdown is called for cleanup
+TEST_F(
+    SpelRegistryValidationTest,
+    BackendDeviceCountFails_IsRejectedAndShutdownCalled) {
+  using namespace spel::testing;
+
+  reset_state();
+
+  auto desc = make_device_count_failing_backend("device_count_fail_backend", 1);
+  local_registry.register_backend("device_count_fail_backend", &desc);
+  local_registry.initialize_backends();
+
+  // Backend should not be added due to device_count failure
+  EXPECT_EQ(local_registry.device_count(), 0);
+
+  // Shutdown should have been called since init succeeded but device_count
+  // failed
+  EXPECT_TRUE(was_shutdown_called())
+      << "shutdown() should be called when device_count fails after successful init";
+}
+
+// Test: Backend with no init function but successful device_count is registered
+TEST_F(
+    SpelRegistryValidationTest,
+    BackendNoInitButValidDeviceCount_IsRegistered) {
+  // Create a backend with no init function
+  SpelBackendDescriptor desc{};
+  desc.backend_name = "no_init_backend";
+  desc.version = 1;
+  desc.init = nullptr;
+  desc.shutdown = nullptr;
+
+  desc.device_ops.spel_device_count = [](int* count) -> SpelStatus {
+    *count = 1;
+    return SPEL_STATUS_SUCCESS;
+  };
+  desc.memory_ops.spel_malloc = [](void** ptr, size_t) -> SpelStatus {
+    *ptr = std::malloc(1);
+    return *ptr ? SPEL_STATUS_SUCCESS : SPEL_STATUS_OUT_OF_MEMORY;
+  };
+  desc.memory_ops.spel_free = [](void*) -> SpelStatus {
+    return SPEL_STATUS_SUCCESS;
+  };
+  desc.memory_ops.spel_memcpy =
+      [](void*, const void*, size_t, SpelMemcpyKind) -> SpelStatus {
+    return SPEL_STATUS_SUCCESS;
+  };
+
+  local_registry.register_backend("no_init_backend", &desc);
+  local_registry.initialize_backends();
+
+  // Backend should be registered with 1 device
+  EXPECT_EQ(local_registry.device_count(), 1);
+
+  // Should be able to access the device
+  std::string name = local_registry.backend_name_for_device(0);
+  EXPECT_EQ(name, "no_init_backend");
+}
+
+// Test: Multiple backends where some fail init/device_count
+TEST_F(SpelRegistryValidationTest, MultipleBackends_SomeFail_SomeSucceed) {
+  using namespace spel::testing;
+
+  reset_state();
+
+  // Register a valid backend first
+  auto valid_desc = make_heap_backend("valid_backend", 2);
+  local_registry.register_backend("valid_backend", &valid_desc);
+
+  // Register a backend that will fail device_count
+  auto failing_desc = make_device_count_failing_backend("failing_backend", 1);
+  local_registry.register_backend("failing_backend", &failing_desc);
+
+  local_registry.initialize_backends();
+
+  // Only the valid backend should be registered
+  EXPECT_EQ(local_registry.device_count(), 2);
+
+  // Both devices should be from the valid backend
+  for (int i = 0; i < 2; i++) {
+    std::string name = local_registry.backend_name_for_device(i);
+    EXPECT_EQ(name, "valid_backend")
+        << "Device " << i << " should be from valid_backend";
+  }
 }

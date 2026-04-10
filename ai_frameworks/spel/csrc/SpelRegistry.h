@@ -230,17 +230,18 @@ class SPEL_EXPORT SpelRegistry {
    * where each global device index points to its corresponding backend and
    * local device index. This is called once during initialization.
    *
+   * @param to_erase Vector of backend names to be erased from backend map if
+   * their device_count call fails
+   *
    * @note Sets global_start_index for each backend and computes
    * global_device_count
    * @note Called automatically by initialize_backends()
    */
-  void build_device_map();
+  void build_device_map(std::vector<std::string>& to_erase);
 
   struct BackendInfo {
     SpelBackendDescriptor* descriptor;
     std::string name;
-    int device_count;
-    int global_start_index;
   };
 
   std::once_flag init_flag_;

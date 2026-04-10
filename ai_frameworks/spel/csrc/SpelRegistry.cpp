@@ -93,39 +93,57 @@ void SpelRegistry::register_backend(
     TORCH_WARN("Backend '", name, "' already registered, skipping")
     return;
   }
-  LOG(INFO) << "[torch_spel] Registering backend: " << name;
+  LOG(INFO) << "[torch_spel] Adding backend to registry map: " << name;
 
-  // Query device count from backend (validated non-null above)
-  int device_count = 0;
-  if (auto status = desc->device_ops.spel_device_count(&device_count);
-      status != SPEL_STATUS_SUCCESS) {
-    TORCH_WARN("Failed to get device count for backend '", name, "'")
-    return;
-  }
+  // Store backend info. Device count is queried during initialize_backends()
+  // and used locally to build the device map.
+  backends_[name] = {desc, name};
 
-  // Store backend info
-  backends_[name] = {desc, name, device_count, -1};
-
-  LOG(INFO) << "[torch_spel] Registered backend: " << name << " with "
-            << device_count << " devices";
+  LOG(INFO) << "[torch_spel] Backend '" << name
+            << "' succesfully added to map.";
 }
 
 /* Build the device array where vector index is global index and DeviceMapping
- * is the SpelBackendDescriptor and local device index pair */
-void SpelRegistry::build_device_map() {
+ * is the SpelBackendDescriptor and local device index pair. If the backend's
+ * device_count call fails, skip device mapping and add the backend name to the
+ * to_erase vector for removal from the backend map once this function completes
+ */
+void SpelRegistry::build_device_map(std::vector<std::string>& to_erase) {
   int global_index = 0;
 
   for (auto& [name, info] : backends_) {
-    info.global_start_index = global_index;
+    if (std::find(to_erase.begin(), to_erase.end(), name) != to_erase.end()) {
+      continue;
+    }
+    int start_index = global_index;
+    int device_count = 0;
+    LOG(INFO) << "[torch_spel] Querying device_count for backend '" << name
+              << "'";
+    if (auto status =
+            info.descriptor->device_ops.spel_device_count(&device_count);
+        status != SPEL_STATUS_SUCCESS) {
+      TORCH_WARN(
+          "Failed to get device count for backend '",
+          name,
+          "', will not add to SPEL device mapping")
+      // Call shutdown if available since init succeeded
+      if (info.descriptor->shutdown != nullptr) {
+        info.descriptor->shutdown();
+      }
+      to_erase.push_back(name);
+      continue;
+    }
+    LOG(INFO) << "[torch_spel] Backend '" << name << "' has " << device_count
+              << " devices to be added to global device map";
 
-    for (int local_idx = 0; local_idx < info.device_count; ++local_idx) {
+    for (int local_idx = 0; local_idx < device_count; ++local_idx) {
       device_map_.push_back({info.descriptor, local_idx});
       global_index++;
     }
 
     LOG(INFO) << "[torch_spel] Backend '" << name
-              << "' mapped to global indices [" << info.global_start_index
-              << ", " << global_index - 1 << "]";
+              << "' mapped to global indices [" << start_index << ", "
+              << global_index - 1 << "]";
   }
   global_device_count = global_index;
 }
@@ -146,9 +164,12 @@ void SpelRegistry::initialize_backends() {
   }
 
   LOG(INFO) << "[torch_spel] Initializing SPEL backends";
-  // Initialize each backend
+  // Initialize each backend and query device count after init
   std::vector<std::string> to_erase;
   for (auto const& [name, info] : backends_) {
+    LOG(INFO) << "[torch_spel] Running init function for backend '" << name
+              << "'";
+    // Call init first before querying device count
     if (info.descriptor->init != nullptr) {
       auto status = info.descriptor->init();
       if (status != SPEL_STATUS_SUCCESS) {
@@ -156,24 +177,27 @@ void SpelRegistry::initialize_backends() {
         to_erase.push_back(name);
         // Continue with other backends
       } else {
-        LOG(INFO) << "[torch_spel] Initialized backend: " << name;
+        LOG(INFO) << "[torch_spel] Initialized backend '" << name
+                  << "' successfully";
       }
     } else {
-      LOG(INFO) << "[torch_spel] Backend " << name
+      LOG(INFO) << "[torch_spel] Backend '" << name << "'"
                 << " has no init function, adding to map without calling init";
     }
   }
+
+  LOG(INFO) << "[torch_spel] Building global device mapping";
+  // Build device map after all backends are initialized
+  build_device_map(to_erase);
+
   // Erase failed backends after iteration
   for (const auto& name : to_erase) {
     backends_.erase(name);
   }
-
-  // Build device map after all backends are initialized
-  build_device_map();
-
   initialized_ = true;
-  LOG(INFO) << "[torch_spel] Backend initialization complete. Total devices: "
-            << device_count();
+  LOG(INFO)
+      << "[torch_spel] Backend initialization and device mapping complete. Total devices: "
+      << device_count();
 }
 
 /* Fast lookup: global device index → (backend, local index).

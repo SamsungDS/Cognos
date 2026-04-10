@@ -22,7 +22,7 @@ void collect_all_backends();
  * This function is called during torch_spel initialization
  */
 SPEL_EXPORT void initialize() {
-  LOG(INFO) << "Initializing SPEL backends...";
+  LOG(INFO) << "Registering and resolving SPEL backends...";
   get_spel_registry().register_resolve_backends(&collect_all_backends);
 }
 
