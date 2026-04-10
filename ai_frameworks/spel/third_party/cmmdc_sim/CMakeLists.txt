@@ -15,6 +15,7 @@ add_library(${LIBRARY_NAME} SHARED
 
 target_include_directories(${LIBRARY_NAME} PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
+    "${CMAKE_CURRENT_SOURCE_DIR}/csrc"
     "${CMAKE_CURRENT_SOURCE_DIR}/../.."
 )
 

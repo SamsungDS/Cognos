@@ -18,9 +18,45 @@
 
 #include <include/ndc.h>
 #include <include/spel_backend_interface.h>
+#include "logging.h"
 
 #include <cstddef>
 #include <cstdint>
+
+// Temporary placeholders for some NDC APIs
+// Remove once we have real ndc context, module, and function calls implemented
+
+typedef struct mm_kernel_args {
+  uint64_t a_arr_d;
+  uint64_t b_arr_d;
+  uint64_t c_arr_d;
+  int64_t m; // A: m x k, B: k x n, for no Trans.
+  int64_t n;
+  int64_t k;
+  int64_t lda;
+  int64_t ldb;
+  int64_t ldc;
+  float alpha;
+  float beta;
+  int trans_a; // 0: No Transpose, 1: Transpose
+  int trans_b; // 0: No Transpose, 1: Transpose
+
+} mm_kernel_args;
+
+NDCresult ndcGetFunc(NDCmodule mod, const char* fname, NDCfunction* func) {
+  CMMDC_SIM_LOG("Retrieving NDCfunction");
+
+  return NDC_SUCCESS;
+}
+
+NDCresult ndcLaunchFunc(NDCfunction func, void* args) {
+  CMMDC_SIM_LOG("Launching function");
+  return NDC_SUCCESS;
+}
+
+void ndcMemFlushCpuCache(const void* hptr, size_t size) {
+  CMMDC_SIM_LOG("Flushing CPU cache for size %zu", size);
+}
 
 // ============================================================================
 // Helper Functions
@@ -187,7 +223,29 @@ SpelStatus cmmdc_sim_mm(
     const SpelTensorDesc* a,
     const SpelTensorDesc* b,
     SpelTensorDesc* out) {
-  printf("Running cmmdc sim 2d matmul\n");
+  CMMDC_SIM_LOG("Starting 2d matmul on cmmdc_sim");
+  CMMDC_SIM_LOG(
+      "a: shape=[%ld,%ld], strides=[%ld,%ld], data=%p, dtype=%s\n"
+      "b: shape=[%ld,%ld], strides=[%ld,%ld], data=%p, dtype=%s\n"
+      "out: shape=[%ld,%ld], strides=[%ld,%ld], data=%p, dtype=%s",
+      (long)a->shape[0],
+      (long)a->shape[1],
+      a->strides ? (long)a->strides[0] : -1,
+      a->strides ? (long)a->strides[1] : -1,
+      a->data,
+      dtype_to_string(a->dtype),
+      (long)b->shape[0],
+      (long)b->shape[1],
+      b->strides ? (long)b->strides[0] : -1,
+      b->strides ? (long)b->strides[1] : -1,
+      b->data,
+      dtype_to_string(b->dtype),
+      (long)out->shape[0],
+      (long)out->shape[1],
+      out->strides ? (long)out->strides[0] : -1,
+      out->strides ? (long)out->strides[1] : -1,
+      out->data,
+      dtype_to_string(out->dtype));
   // Validate inputs
   if (!a || !b || !out) {
     return SPEL_STATUS_FAILURE;
@@ -203,9 +261,42 @@ SpelStatus cmmdc_sim_mm(
     return SPEL_STATUS_FAILURE;
   }
 
+  // Allocate kernel_args
+  CMMDC_SIM_LOG("Allocating kernel args");
+  mm_kernel_args* args_h;
+  ndcMemAlloc((void**)&args_h, sizeof(mm_kernel_args));
+
+  // Populate kernel_args
+  CMMDC_SIM_LOG("Retrieving device pointers for tensors");
+  ndcMemGetDevicePointer((void**)&args_h->a_arr_d, a->data);
+  ndcMemGetDevicePointer((void**)&args_h->b_arr_d, b->data);
+  ndcMemGetDevicePointer((void**)&args_h->c_arr_d, out->data);
+
+  args_h->m = a->shape[0];
+  args_h->k = a->shape[1];
+  args_h->n = b->shape[1];
+  args_h->lda = a->strides ? a->strides[0] : args_h->k;
+  args_h->ldb = b->strides ? b->strides[0] : args_h->n;
+  args_h->ldc = out->strides ? out->strides[0] : args_h->n;
+  args_h->alpha = 1.0f;
+  args_h->beta = 0.0f;
+  args_h->trans_a = 0;
+  args_h->trans_b = 0;
+
+  CMMDC_SIM_LOG("Retrieving device pointer for kernel_args");
+  int64_t args_d;
+  ndcMemGetDevicePointer((void**)&args_d, args_h);
+  ndcMemFlushCpuCache(args_h, sizeof(mm_kernel_args));
+
   // Dispatch based on dtype
   switch (a->dtype) {
     case SPEL_DTYPE_FLOAT32:
+      // Not really using LaunchFunc, just for demonstration
+      NDCfunction func;
+      NDCmodule mod;
+      ndcGetFunc(mod, "gemm", &func);
+      ndcLaunchFunc(func, (void*)args_d);
+      // For now, run CPU implementation of mm
       return cmmdc_sim_mm_float32(a, b, out);
 
     case SPEL_DTYPE_FLOAT16:

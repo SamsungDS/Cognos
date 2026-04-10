@@ -21,6 +21,7 @@ at::Tensor empty_memory_format(
   TORCH_CHECK(
       !c10::pinned_memory_or_default(pin_memory_opt),
       "Pin memory can only be on CPU");
+  LOG(INFO) << "[torch_spel] Called empty_memory_format";
   const c10::DeviceGuard device_guard(device);
   constexpr c10::DispatchKeySet pu1_dks(c10::DispatchKey::PrivateUse1);
   auto allocator = at::GetAllocator(at::kPrivateUse1);
@@ -84,10 +85,11 @@ at::Tensor _copy_from(
     bool non_blocking) {
   TORCH_CHECK(self.defined(), "Source tensor (self) is not defined.");
   TORCH_CHECK(dst.defined(), "Destination tensor (dst) is not defined.");
-
+  LOG(INFO) << "[torch_spel] Called _copy_from";
   MemoryGuard guard(self, dst);
 
   if (self.device() == dst.device()) {
+    LOG(INFO) << "[torch_spel] D2D copy";
     at::Tensor dst_as_cpu = at::from_blob(
         dst.data_ptr(),
         dst.sizes(),
@@ -104,6 +106,7 @@ at::Tensor _copy_from(
 
   } else {
     if (self.is_cpu()) {
+      LOG(INFO) << "[torch_spel] D2H copy";
       at::Tensor dst_as_cpu = at::from_blob(
           dst.data_ptr(),
           dst.sizes(),
@@ -114,6 +117,7 @@ at::Tensor _copy_from(
           const_cast<at::Tensor&>(dst_as_cpu), self, non_blocking);
 
     } else {
+      LOG(INFO) << "[torch_spel] H2D copy";
       at::Tensor self_as_cpu = at::from_blob(
           self.data_ptr(),
           self.sizes(),
@@ -170,6 +174,7 @@ void cpu_fallback(const c10::OperatorHandle& op, torch::jit::Stack* stack) {
   };
 
   const auto& op_name = op.schema().operator_name();
+  LOG(INFO) << "[torch_spel] Running cpu fallback for " << op_name.name;
   if (cpu_fallback_blocklist.count(op_name)) {
     TORCH_CHECK(
         false, "Operator '", op_name, "' is not implemented for device spel.");

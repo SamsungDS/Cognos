@@ -3,6 +3,7 @@
 #include "SpelRegistry.h"
 
 #include <c10/util/Exception.h>
+#include <c10/util/Logging.h>
 #include <c10/util/irange.h>
 
 using namespace c10::CachingAllocator;
@@ -18,7 +19,7 @@ void* DeviceMemoryAllocator::malloc(size_t nbytes) {
   if (nbytes == 0) {
     return nullptr;
   }
-
+  LOG(INFO) << "[torch_spel] Device malloc called";
   // Get backend for this device
   const auto& mapping = ::spel::device_lookup(static_cast<int>(device_index_));
   SpelBackendDescriptor const* backend = mapping.backend;
@@ -139,7 +140,7 @@ void SpelDeviceAllocator::ensure_initialized() {
 
 at::DataPtr SpelDeviceAllocator::allocate(size_t nbytes) {
   ensure_initialized();
-
+  LOG(INFO) << "[torch_spel] Allocate called";
   auto current_device_index = static_cast<int>(c10::spel::current_device());
 
   auto curr_device = c10::Device(
