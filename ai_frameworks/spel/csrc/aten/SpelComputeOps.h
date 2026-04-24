@@ -30,4 +30,21 @@ SpelDtype scalar_type_to_spel_dtype(at::ScalarType type);
  */
 SpelTensorDesc to_spel_tensor_desc(const at::Tensor& tensor);
 
+/**
+ * @brief Check if tensor is a scalar tensor on cpu or a PU1 tensor and get the
+ * tensor descriptor
+ *
+ * @param self Input ATen tensor
+ * @return SpelTensorDesc Tensor descriptor referencing the input tensor
+ */
+bool check_tensor_is_scalar(const at::Tensor& tensor);
+
+template <typename OutOp>
+SpelStatus run_out_op(
+    OutOp op,
+    const std::string& op_name,
+    const at::Tensor& self,
+    const at::Tensor& other,
+    at::Tensor& out);
+
 } // namespace at::spel::compute

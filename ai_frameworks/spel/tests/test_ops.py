@@ -1043,6 +1043,312 @@ class TestComputeOps(TestCase):
         self.assertEqual(out.dtype, torch.float32)
         self.assertEqual(out.device.type, self.backend)
 
+    def test_matmul_out(self):
+        """Test matmul.out (2D) with device, shape, and dtype checks"""
+        torch.manual_seed(1337)
+        x = torch.randn(2, 3, dtype=torch.float32, device=self.device_0)
+        y = torch.randn(3, 4, dtype=torch.float32, device=self.device_0)
+        out = torch.empty(2, 4, dtype=torch.float32, device=self.device_0)
+
+        # 2D matmul dispatches to matmul.out (which reuses mm.out)
+        torch.matmul(x, y, out=out)
+
+        self.assertEqual(out.device.type, self.backend)
+        self.assertEqual(out.device.index, self.device_0)
+        self.assertEqual(out.shape, torch.Size([2, 4]))
+        self.assertEqual(out.dtype, torch.float32)
+
+        # Verify result
+        x_cpu = x.cpu()
+        y_cpu = y.cpu()
+        out_cpu = out.cpu()
+        torch.matmul(x_cpu, y_cpu, out=out_cpu)
+        torch.testing.assert_close(out.cpu(), out_cpu)
+
+    def test_mul_out(self):
+        """Test mul.out with device, shape, and dtype checks"""
+        torch.manual_seed(1337)
+        x = torch.randn(3, 4, dtype=torch.float32, device=self.device_0)
+        y = torch.randn(3, 4, dtype=torch.float32, device=self.device_0)
+        out = torch.empty(3, 4, dtype=torch.float32, device=self.device_0)
+
+        torch.mul(x, y, out=out)
+
+        self.assertEqual(out.device.type, self.backend)
+        self.assertEqual(out.device.index, self.device_0)
+        self.assertEqual(out.shape, torch.Size([3, 4]))
+        self.assertEqual(out.dtype, torch.float32)
+
+        # Verify result
+        x_cpu = x.cpu()
+        y_cpu = y.cpu()
+        out_cpu = out.cpu()
+        torch.mul(x_cpu, y_cpu, out=out_cpu)
+        torch.testing.assert_close(out.cpu(), out_cpu)
+
+    def test_mul_out_broadcast(self):
+        """Test mul.out with broadcasting"""
+        torch.manual_seed(1337)
+        x = torch.randn(3, 4, dtype=torch.float32, device=self.device_0)
+        y = torch.randn(4, dtype=torch.float32, device=self.device_0)
+        out = torch.empty(3, 4, dtype=torch.float32, device=self.device_0)
+
+        torch.mul(x, y, out=out)
+
+        self.assertEqual(out.device.type, self.backend)
+        self.assertEqual(out.shape, torch.Size([3, 4]))
+
+        # Verify result
+        x_cpu = x.cpu()
+        y_cpu = y.cpu()
+        out_cpu = out.cpu()
+        torch.mul(x_cpu, y_cpu, out=out_cpu)
+        torch.testing.assert_close(out.cpu(), out_cpu)
+
+    def test_mean_dim_out(self):
+        """Test mean.dim_out with device, shape, and dtype checks"""
+        torch.manual_seed(1337)
+        x = torch.randn(3, 4, dtype=torch.float32, device=self.device_0)
+        out = torch.empty(4, dtype=torch.float32, device=self.device_0)
+
+        # mean along dim 0
+        torch.mean(x, dim=0, out=out)
+
+        self.assertEqual(out.device.type, self.backend)
+        self.assertEqual(out.device.index, self.device_0)
+        self.assertEqual(out.shape, torch.Size([4]))
+        self.assertEqual(out.dtype, torch.float32)
+
+        # Verify result
+        x_cpu = x.cpu()
+        out_cpu = out.cpu()
+        torch.mean(x_cpu, dim=0, out=out_cpu)
+        torch.testing.assert_close(out.cpu(), out_cpu)
+
+    def test_mean_dim_out_keepdim(self):
+        """Test mean.dim_out with keepdim=True"""
+        torch.manual_seed(1337)
+        x = torch.randn(3, 4, dtype=torch.float32, device=self.device_0)
+        out = torch.empty(1, 4, dtype=torch.float32, device=self.device_0)
+
+        torch.mean(x, dim=0, keepdim=True, out=out)
+
+        self.assertEqual(out.device.type, self.backend)
+        self.assertEqual(out.shape, torch.Size([1, 4]))
+
+        # Verify result
+        x_cpu = x.cpu()
+        out_cpu = out.cpu()
+        torch.mean(x_cpu, dim=0, keepdim=True, out=out_cpu)
+        torch.testing.assert_close(out.cpu(), out_cpu)
+
+    def test_mean_dim_out_all_dims(self):
+        """Test mean.dim_out over all dimensions"""
+        torch.manual_seed(1337)
+        x = torch.randn(3, 4, dtype=torch.float32, device=self.device_0)
+        out = torch.empty((), dtype=torch.float32, device=self.device_0)
+
+        # mean over all dims (empty dim list)
+        torch.mean(x, out=out)
+
+        self.assertEqual(out.device.type, self.backend)
+        self.assertEqual(out.shape, torch.Size([]))
+
+        # Verify result
+        x_cpu = x.cpu()
+        out_cpu = out.cpu()
+        torch.mean(x_cpu, out=out_cpu)
+        torch.testing.assert_close(out.cpu(), out_cpu)
+
+    def test_cat_out(self):
+        """Test cat.out with device, shape, and dtype checks"""
+        torch.manual_seed(1337)
+        x = torch.randn(2, 4, dtype=torch.float32, device=self.device_0)
+        y = torch.randn(3, 4, dtype=torch.float32, device=self.device_0)
+        out = torch.empty(5, 4, dtype=torch.float32, device=self.device_0)
+
+        torch.cat([x, y], dim=0, out=out)
+
+        self.assertEqual(out.device.type, self.backend)
+        self.assertEqual(out.device.index, self.device_0)
+        self.assertEqual(out.shape, torch.Size([5, 4]))
+        self.assertEqual(out.dtype, torch.float32)
+
+        # Verify result
+        x_cpu = x.cpu()
+        y_cpu = y.cpu()
+        out_cpu = out.cpu()
+        torch.cat([x_cpu, y_cpu], dim=0, out=out_cpu)
+        torch.testing.assert_close(out.cpu(), out_cpu)
+
+    def test_cat_out_dim1(self):
+        """Test cat.out along dim 1"""
+        torch.manual_seed(1337)
+        x = torch.randn(4, 2, dtype=torch.float32, device=self.device_0)
+        y = torch.randn(4, 3, dtype=torch.float32, device=self.device_0)
+        out = torch.empty(4, 5, dtype=torch.float32, device=self.device_0)
+
+        torch.cat([x, y], dim=1, out=out)
+
+        self.assertEqual(out.device.type, self.backend)
+        self.assertEqual(out.shape, torch.Size([4, 5]))
+
+        # Verify result
+        x_cpu = x.cpu()
+        y_cpu = y.cpu()
+        out_cpu = out.cpu()
+        torch.cat([x_cpu, y_cpu], dim=1, out=out_cpu)
+        torch.testing.assert_close(out.cpu(), out_cpu)
+
+    def test_cat_out_three_tensors(self):
+        """Test cat.out with three tensors"""
+        torch.manual_seed(1337)
+        x = torch.randn(2, 4, dtype=torch.float32, device=self.device_0)
+        y = torch.randn(2, 4, dtype=torch.float32, device=self.device_0)
+        z = torch.randn(2, 4, dtype=torch.float32, device=self.device_0)
+        out = torch.empty(6, 4, dtype=torch.float32, device=self.device_0)
+
+        torch.cat([x, y, z], dim=0, out=out)
+
+        self.assertEqual(out.device.type, self.backend)
+        self.assertEqual(out.shape, torch.Size([6, 4]))
+
+        # Verify result
+        x_cpu = x.cpu()
+        y_cpu = y.cpu()
+        z_cpu = z.cpu()
+        out_cpu = out.cpu()
+        torch.cat([x_cpu, y_cpu, z_cpu], dim=0, out=out_cpu)
+        torch.testing.assert_close(out.cpu(), out_cpu)
+
+    def test_div__tensor(self):
+        """Test div_.tensor (in-place division) with device and dtype checks"""
+        torch.manual_seed(1337)
+        x = torch.randn(3, 4, dtype=torch.float32, device=self.device_0)
+        y = torch.randn(3, 4, dtype=torch.float32, device=self.device_0)
+
+        # Store original x for comparison
+        x_original = x.clone().cpu()
+        y_cpu = y.cpu()
+
+        # In-place division
+        x.div_(y)
+
+        self.assertEqual(x.device.type, self.backend)
+        self.assertEqual(x.device.index, self.device_0)
+        self.assertEqual(x.shape, torch.Size([3, 4]))
+        self.assertEqual(x.dtype, torch.float32)
+
+        # Verify result: x / y
+        expected = x_original / y_cpu
+        torch.testing.assert_close(x.cpu(), expected)
+
+    def test_div__tensor_broadcast(self):
+        """Test div_.tensor with broadcasting"""
+        torch.manual_seed(1337)
+        x = torch.randn(3, 4, dtype=torch.float32, device=self.device_0)
+        y = torch.randn(4, dtype=torch.float32, device=self.device_0)
+
+        x_original = x.clone().cpu()
+        y_cpu = y.cpu()
+
+        x.div_(y)
+
+        self.assertEqual(x.device.type, self.backend)
+        self.assertEqual(x.shape, torch.Size([3, 4]))
+
+        expected = x_original / y_cpu
+        torch.testing.assert_close(x.cpu(), expected)
+
+    def test_div__scalar(self):
+        """Test div_.scalar with a Python scalar"""
+        torch.manual_seed(1337)
+        x = torch.randn(3, 4, dtype=torch.float32, device=self.device_0)
+        x_original = x.clone().cpu()
+        scalar = 2.0
+
+        x.div_(scalar)
+
+        self.assertEqual(x.device.type, self.backend)
+        self.assertEqual(x.device.index, self.device_0)
+        self.assertEqual(x.shape, torch.Size([3, 4]))
+
+        expected = x_original / scalar
+        torch.testing.assert_close(x.cpu(), expected)
+
+    def test_div__scalar_int(self):
+        """Test div_.scalar with an integer scalar"""
+        torch.manual_seed(1337)
+        x = torch.randn(3, 4, dtype=torch.float32, device=self.device_0)
+        x_original = x.clone().cpu()
+        scalar = 4
+
+        x.div_(scalar)
+
+        self.assertEqual(x.device.type, self.backend)
+        self.assertEqual(x.shape, torch.Size([3, 4]))
+
+        expected = x_original / scalar
+        torch.testing.assert_close(x.cpu(), expected)
+
+    def test_div__tensor_0dim_cpu(self):
+        """Test div_.tensor with a 0-dim CPU tensor"""
+        torch.manual_seed(1337)
+        x = torch.randn(3, 4, dtype=torch.float32, device=self.device_0)
+        scalar_tensor = torch.tensor(2.5)  # 0-dim CPU tensor
+        x_original = x.clone().cpu()
+
+        x.div_(scalar_tensor)
+
+        self.assertEqual(x.device.type, self.backend)
+        self.assertEqual(x.device.index, self.device_0)
+        self.assertEqual(x.shape, torch.Size([3, 4]))
+
+        expected = x_original / scalar_tensor.item()
+        torch.testing.assert_close(x.cpu(), expected)
+
+    def test_div__tensor_0dim_spel(self):
+        """Test div_.tensor with a 0-dim spel tensor"""
+        torch.manual_seed(1337)
+        x = torch.randn(3, 4, dtype=torch.float32, device=self.device_0)
+        scalar_tensor = torch.tensor(2.5, device=self.device_0)  # 0-dim spel tensor
+        x_original = x.clone().cpu()
+        scalar_cpu = scalar_tensor.cpu()
+
+        x.div_(scalar_tensor)
+
+        self.assertEqual(x.device.type, self.backend)
+        self.assertEqual(x.device.index, self.device_0)
+        self.assertEqual(x.shape, torch.Size([3, 4]))
+
+        expected = x_original / scalar_cpu
+        torch.testing.assert_close(x.cpu(), expected)
+
+    def test_div__tensor_nonzero_dim_cpu_fails(self):
+        """Test that div_.tensor with non-0-dim CPU tensor raises error"""
+        x = torch.randn(3, 4, dtype=torch.float32, device=self.device_0)
+        cpu_tensor = torch.randn(2, 3)  # non-0-dim CPU tensor
+
+        with self.assertRaises(RuntimeError):
+            x.div_(cpu_tensor)
+
+    def test_div__tensor_different_device_fails(self):
+        """Test that div_.tensor with different spel device raises error"""
+        # Get a different spel device if available
+        backend_mapping = torch.spel.get_backend_mapping()
+        other_devices = [idx for idx in backend_mapping.keys() if idx != self.device_0]
+
+        if other_devices:
+            other_device = other_devices[0]
+            x = torch.randn(3, 4, dtype=torch.float32, device=f"spel:{self.device_0}")
+            y = torch.randn(3, 4, dtype=torch.float32, device=f"spel:{other_device}")
+
+            with self.assertRaises(RuntimeError):
+                x.div_(y)
+        else:
+            # Skip if no other device available
+            self.skipTest("No other spel device available for testing")
+
 
 if __name__ == "__main__":
     run_tests()
