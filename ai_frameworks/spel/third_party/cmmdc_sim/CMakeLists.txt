@@ -2,10 +2,17 @@ cmake_minimum_required(VERSION 3.18 FATAL_ERROR)
 
 project(TORCH_SPEL CXX C)
 
-option(USE_TEST "Build and run unit tests" OFF)
+# USE_TEST is ON for test builds (-t, WITH_COVERAGE=ON) and OFF for release builds (-r)
+if(DEFINED WITH_COVERAGE)
+    option(USE_TEST "Build and run unit tests" ${WITH_COVERAGE})
+else()
+    option(USE_TEST "Build and run unit tests" ON)
+endif()
 
 set(LIBRARY_NAME cmmdc_sim)
 set(CMAKE_CXX_VISIBILITY_PRESET default)
+set(CMAKE_BUILD_WITH_INSTALL_RPATH False)
+set(CMAKE_BUILD_TYPE "")
 
 add_library(${LIBRARY_NAME} SHARED
             ${CMAKE_CURRENT_SOURCE_DIR}/csrc/device.cpp

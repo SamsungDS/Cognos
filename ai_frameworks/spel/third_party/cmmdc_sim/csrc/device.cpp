@@ -3,7 +3,7 @@
 #include "logging.h"
 
 // Total device numbers
-constexpr int NDC_DEVICE_COUNT = 2;
+constexpr int NDC_DEVICE_COUNT = 4;
 // Current device index
 thread_local int NDC_CUR_DEVICE = -1;
 

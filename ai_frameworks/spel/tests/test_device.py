@@ -24,7 +24,7 @@ class TestDevice(TestCase):
     def test_device_count(self):
         """Test device count query"""
         count = torch.accelerator.device_count()
-        self.assertEqual(count, 4)
+        self.assertEqual(count, 6)
 
     def test_device_switch(self):
         """Test switching between devices"""
@@ -48,7 +48,7 @@ class TestDevice(TestCase):
     def test_invalid_device_index(self):
         """Test error handling for invalid device index"""
         with self.assertRaisesRegex(RuntimeError, "The device index is out of range"):
-            torch.accelerator.set_device_index(4)
+            torch.accelerator.set_device_index(100)
 
     def test_device_capability(self):
         capability = torch.accelerator.get_device_capability("{}:{}".format(self.backend, self.device_0))
@@ -103,7 +103,7 @@ class TestDevice(TestCase):
     def test_device_count_consistency(self):
         """Test device count consistency"""
         count = torch.accelerator.device_count()
-        self.assertEqual(count, 4)
+        self.assertEqual(count, 6)
 
         # Test that we can access all devices
         for i in range(count):

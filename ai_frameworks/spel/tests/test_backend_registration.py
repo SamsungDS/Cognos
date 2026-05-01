@@ -16,7 +16,7 @@ class TestBackendRegistration(TestCase):
         """Test that device count is reported correctly."""
         # The openreg backend has 2 devices
         count = torch.spel.device_count()
-        self.assertEqual(count, 4)
+        self.assertEqual(count, 6)  # 4 cmmdc_sim devices + 2 openreg devices
 
     def test_get_set_device(self):
         """Test getting and setting current device."""
@@ -57,22 +57,26 @@ class TestBackendRegistration(TestCase):
     def test_device_out_of_bounds(self):
         """Test that out-of-bounds device indices raise errors."""
         # Try to set invalid device (index 2 is out of bounds for 2 devices)
+        index_invalid = 100
+        count = torch.spel.device_count()
         with self.assertRaisesRegex(
             RuntimeError,
-            r"The device index is out of range. It must be in \[0, 4\), but got 4.",
+            r"The device index is out of range. It must be in \[0, {cnt}\), but got {i}."
+            .format(cnt=count, i=index_invalid),
         ):
-            torch.spel.set_device(4)
+            torch.spel.set_device(index_invalid)
 
         # Try to create tensor on invalid device
-        with self.assertRaisesRegex(RuntimeError, r"Invalid global device index: 4. Valid range: \[0, 3\]"):
-            torch.empty(10, device="spel:4")
+        with self.assertRaisesRegex(RuntimeError, r"Invalid global device index: {i}. Valid range: \[0, {cnt}\]"
+                                    .format(i=index_invalid, cnt=count-1)):
+            torch.empty(10, device="spel:{}".format(index_invalid))
 
     def test_backend_initialization(self):
         """Test that backends are initialized correctly."""
         # This test verifies that the initialization happened without errors
         # by checking that basic operations work
         count = torch.spel.device_count()
-        self.assertEqual(count, 4)
+        self.assertEqual(count, 6)  # 4 cmmdc_sim devices + 2 openreg devices
 
         # Try a simple operation
         x = torch.randn(10, device="spel:0")

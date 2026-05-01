@@ -13,7 +13,7 @@ class DeviceTest : public ::testing::Test {
 TEST_F(DeviceTest, GetDeviceCountValid) {
   int count = -1;
   EXPECT_EQ(ndcGetDeviceCount(&count), NDC_SUCCESS);
-  EXPECT_EQ(count, 8);
+  EXPECT_EQ(count, 4);
 }
 
 TEST_F(DeviceTest, GetDeviceCountNullptr) {
