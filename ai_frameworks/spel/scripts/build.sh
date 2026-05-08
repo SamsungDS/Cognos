@@ -16,6 +16,8 @@ VENV_DIR=/usr/local/svk/spel/venv
 CMAKE_OPTIONS=()
 BUILD_RELEASE=false
 RUN_TESTS=false
+RUN_DEMO=false
+DEMO_BACKEND=""
 # MAKE_INSTALL=false
 
 help()
@@ -26,13 +28,16 @@ help()
     # Display Help
     echo "Build script for $SVK_PROJECT_NAME"
     echo
-    echo "Syntax: build.sh [-r|t|p|h]"
+    echo "Syntax: build.sh [-r|t|d|h]"
     echo "options:"
     echo "-r | --release"
     echo "  Release build. Generates RPMs on Rockylinux or Debian Packages on Ubuntu."
     echo "  If selected, all other build options are ignored."
     echo "-t | --run-tests"
     echo "  Execute unit tests (Python and C++) for $SVK_PROJECT_NAME and generate code coverage reports."
+    echo "-d | --demo [BACKEND]"
+    echo "  Run the Qwen3-0.6B demo script on the spel device."
+    echo "  Optionally specify a SPEL backend name (e.g. openreg). Omit to use the default spel device."
     echo "-h | --help"
     echo "  Print this help."
     exit "$EXIT_CODE"
@@ -52,6 +57,15 @@ parse_options()
         CMAKE_OPTIONS+=("-DWITH_COVERAGE=ON")
         WITH_COVERAGE=ON
         shift
+        ;;
+        -d|--demo)
+        RUN_DEMO=true
+        shift
+        # Optional backend name (next arg, if not a flag)
+        if [[ $# -gt 0 && "$1" != -* ]]; then
+            DEMO_BACKEND="$1"
+            shift
+        fi
         ;;
         -h|--help)
         help
@@ -96,6 +110,24 @@ get_git_version() {
     echo "Building $SVK_PROJECT_NAME version: $GIT_VERSION"
 }
 
+run_demo() {
+    DEMO_DIR="$PROJECT_ROOT/demo_scripts"
+    DEMO_SCRIPT="$DEMO_DIR/run_qwen3.py"
+    MODEL_DIR="$DEMO_DIR/qwen3-0.6B"
+
+    if [[ ! -d "$MODEL_DIR" ]]; then
+        echo "Model weights not found at $MODEL_DIR. Downloading from Hugging Face..."
+        (cd "$DEMO_DIR" && hf download Qwen/Qwen3-0.6B --local-dir ./qwen3-0.6B)
+    fi
+
+    DEMO_ARGS=(--device spel --check)
+    if [[ -n "$DEMO_BACKEND" ]]; then
+        DEMO_ARGS+=(--backend "$DEMO_BACKEND")
+    fi
+    echo "Running Qwen3 demo on spel device${DEMO_BACKEND:+ (backend: $DEMO_BACKEND)}..."
+    python "$DEMO_SCRIPT" "${DEMO_ARGS[@]}"
+}
+
 build_feature() {
     # Optionally execute tests
     # Convert CMAKE_OPTIONS array to space-separated string for environment variable
@@ -105,6 +137,9 @@ build_feature() {
         execute_tests
     else
         echo "Skipping test execution"
+    fi
+    if $RUN_DEMO; then
+        run_demo
     fi
 }
 

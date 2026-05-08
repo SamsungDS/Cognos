@@ -23,12 +23,71 @@ sudo ./scripts/dependencies/install.sh
 # Or install directly to the venv set up by install.sh and run UTs
 ./scripts/build.sh -t
 ```
+### Demo
+
+Run the Qwen3-0.6B inference demo on a SPEL device. Model weights are downloaded automatically on first run if not already present.
+
+```bash
+# Run on the default SPEL device
+./scripts/build.sh --demo
+
+# Run on a specific named backend
+./scripts/build.sh --demo spel_cmmdc_sim
+
+# Build, run tests, run the demo
+./scripts/build.sh --run-tests --demo spel_cmmdc_sim
+```
+
 ### Install
 To install the generated wheel or to try the SPEL backend manually, activate the venv first then install the wheel or make changes.
 ```bash
 source /usr/local/svk/spel/venv/bin/activate
 # If release was generated
 pip install dist/*.whl
+```
+
+## Python API
+
+When `torch_spel` is installed, it registers itself as a PyTorch autoload entry point. This means `torch.spel` is available immediately after `import torch` — no explicit `import torch_spel` required.
+
+### Checking availability
+
+```python
+import torch
+
+torch.spel.is_available()   # True if SPEL is installed
+torch.spel.device_count()   # Total number of registered SPEL devices
+torch.spel.current_device() # Index of the currently active SPEL device
+```
+
+### Querying registered backends
+
+`get_backend_mapping()` returns a dict mapping every global device index to its backend name. `get_backend_name(index)` looks up a single index.
+
+```python
+import torch
+
+# {device_index: backend_name} for all registered devices
+mapping = torch.spel.get_backend_mapping()
+print(mapping)
+# {0: 'spel_cmmdc_sim'}
+
+# Look up a single device
+name = torch.spel.get_backend_name(0)
+print(name)
+# 'spel_cmmdc_sim'
+```
+
+### Selecting a device
+
+```python
+import torch
+
+torch.spel.set_device(0)          # Set active device by index
+
+# Or use the context manager for a temporary switch
+with torch.spel.device(0):
+    t = torch.zeros(4, device="spel")
 ```
 
 ## Implementing a SPEL Backend
