@@ -75,7 +75,7 @@ SpelStatus run_out_op(
     other_desc = at::spel::compute::to_spel_tensor_desc(other);
     status = op(&self_desc, &other_desc, &out_desc);
     LOG(INFO) << "[torch_spel] Called " << op_name
-              << "for SPEL device, return code: " << status;
+              << " for SPEL device, return code: " << status;
     if (status == SPEL_STATUS_SUCCESS) {
       LOG(INFO) << "[torch_spel] " << op_name
                 << " returned success for SPEL device";

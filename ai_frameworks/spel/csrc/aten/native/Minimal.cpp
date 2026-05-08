@@ -1,7 +1,5 @@
 #include "Minimal.h"
 
-#include <unordered_set>
-
 namespace at::native::spel {
 
 // LITERALINCLUDE START: EMPTY.MEMORY_FORMAT IMPL
@@ -166,20 +164,57 @@ at::Tensor view(const at::Tensor& self, c10::SymIntArrayRef size) {
   return at::native::view(self, C10_AS_INTARRAYREF_SLOW(size));
 }
 
+// Returns the first PrivateUse1 device found in the op's input tensors, or
+// nullopt if none exist. Must be called before at::native::cpu_fallback
+// modifies the stack.
+static std::optional<c10::Device> find_spel_device(
+    const c10::OperatorHandle& op,
+    const torch::jit::Stack* stack) {
+  const auto& schema_args = op.schema().arguments();
+  const auto args = torch::jit::last(stack, schema_args.size());
+  for (const auto& iv : args) {
+    if (iv.isTensor()) {
+      const auto& t = iv.toTensor();
+      if (t.defined() && t.device().is_privateuseone()) {
+        return t.device();
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 // LITERALINCLUDE START: FALLBACK IMPL
 void cpu_fallback(const c10::OperatorHandle& op, torch::jit::Stack* stack) {
-  static const std::unordered_set<c10::OperatorName> cpu_fallback_blocklist = {
-      // c10::OperatorName("aten::abs", ""),
-      // c10::OperatorName("aten::abs", "out"),
-  };
-
   const auto& op_name = op.schema().operator_name();
   LOG(INFO) << "[torch_spel] Running cpu fallback for " << op_name.name;
-  if (cpu_fallback_blocklist.count(op_name)) {
-    TORCH_CHECK(
-        false, "Operator '", op_name, "' is not implemented for device spel.");
-  } else {
-    at::native::cpu_fallback(op, stack);
+
+  /* This logic for manually checking the stack is required to support fallback
+   * for certain semantics like (1 - tensor). Otherwise, at::native::fallback
+   * will give a cpu tensor back */
+
+  // Sniff inputs for a PrivateUse1 device BEFORE the native fallback mangles
+  // the stack.
+  const auto spel_dev = find_spel_device(op, stack);
+
+  at::native::cpu_fallback(op, stack);
+
+  if (!spel_dev)
+    return;
+
+  // Re-home any non-mutable, non-view tensor outputs that ended up on CPU.
+  const auto& schema_returns = op.schema().returns();
+  const auto num_returns = schema_returns.size();
+  const auto returns_begin = stack->size() - num_returns;
+  for (size_t i = 0; i < num_returns; ++i) {
+    if (const auto* alias = schema_returns[i].alias_info(); alias != nullptr)
+      continue; // mutable alias / view — leave alone
+    auto& iv = (*stack)[returns_begin + i];
+    if (iv.isTensor()) {
+      auto t = iv.toTensor();
+      if (t.defined() && t.device() != *spel_dev) {
+        (*stack)[returns_begin + i] = c10::IValue(t.to(*spel_dev));
+      }
+    }
   }
 }
 // LITERALINCLUDE END: FALLBACK IMPL
