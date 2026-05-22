@@ -1,3 +1,5 @@
+#pragma once
+
 #include <ATen/EmptyTensor.h>
 #include <ATen/TensorIterator.h>
 #include <ATen/TensorOperators.h>

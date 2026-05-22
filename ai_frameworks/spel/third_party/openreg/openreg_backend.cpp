@@ -75,7 +75,22 @@ static SpelStatus openreg_memcpy(
     const void* src,
     size_t nbytes,
     SpelMemcpyKind direction) {
-  orMemcpyKind kind = static_cast<orMemcpyKind>(direction);
+  // SpelMemcpyKind and orMemcpyKind have different underlying values, so we
+  // must translate explicitly rather than casting.
+  orMemcpyKind kind;
+  switch (direction) {
+    case SPEL_MEMCPY_H2D:
+      kind = orMemcpyHostToDevice;
+      break;
+    case SPEL_MEMCPY_D2H:
+      kind = orMemcpyDeviceToHost;
+      break;
+    case SPEL_MEMCPY_D2D:
+      kind = orMemcpyDeviceToDevice;
+      break;
+    default:
+      return SPEL_STATUS_FAILURE;
+  }
   orError_t err = orMemcpy(dst, src, nbytes, kind);
   return (err == orSuccess) ? SPEL_STATUS_SUCCESS : SPEL_STATUS_FAILURE;
 }

@@ -1,5 +1,7 @@
 #include "Minimal.h"
 
+#include <unordered_set>
+
 namespace at::native::spel {
 
 // LITERALINCLUDE START: EMPTY.MEMORY_FORMAT IMPL
@@ -75,66 +77,6 @@ at::Tensor _reshape_alias(
     c10::SymIntArrayRef stride) {
   return at::native::_reshape_alias(
       self, C10_AS_INTARRAYREF_SLOW(size), C10_AS_INTARRAYREF_SLOW(stride));
-}
-
-at::Tensor _copy_from(
-    const at::Tensor& self,
-    const at::Tensor& dst,
-    bool non_blocking) {
-  TORCH_CHECK(self.defined(), "Source tensor (self) is not defined.");
-  TORCH_CHECK(dst.defined(), "Destination tensor (dst) is not defined.");
-  LOG(INFO) << "[torch_spel] Called _copy_from";
-  MemoryGuard guard(self, dst);
-
-  if (self.device() == dst.device()) {
-    LOG(INFO) << "[torch_spel] D2D copy";
-    at::Tensor dst_as_cpu = at::from_blob(
-        dst.data_ptr(),
-        dst.sizes(),
-        dst.strides(),
-        dst.options().device(at::kCPU));
-    const at::Tensor self_as_cpu = at::from_blob(
-        self.data_ptr(),
-        self.sizes(),
-        self.strides(),
-        self.options().device(at::kCPU));
-
-    at::native::copy_(
-        const_cast<at::Tensor&>(dst_as_cpu), self_as_cpu, non_blocking);
-
-  } else {
-    if (self.is_cpu()) {
-      LOG(INFO) << "[torch_spel] D2H copy";
-      at::Tensor dst_as_cpu = at::from_blob(
-          dst.data_ptr(),
-          dst.sizes(),
-          dst.strides(),
-          dst.options().device(at::kCPU));
-
-      at::native::copy_(
-          const_cast<at::Tensor&>(dst_as_cpu), self, non_blocking);
-
-    } else {
-      LOG(INFO) << "[torch_spel] H2D copy";
-      at::Tensor self_as_cpu = at::from_blob(
-          self.data_ptr(),
-          self.sizes(),
-          self.strides(),
-          self.options().device(at::kCPU));
-
-      at::native::copy_(
-          const_cast<at::Tensor&>(dst), self_as_cpu, non_blocking);
-    }
-  }
-
-  return dst;
-}
-
-at::Tensor _copy_from_and_resize(
-    const at::Tensor& self,
-    const at::Tensor& dst) {
-  at::native::resize_(dst, self.sizes(), std::nullopt);
-  return at::native::copy_(const_cast<at::Tensor&>(dst), self, false);
 }
 
 at::Scalar _local_scalar_dense(const at::Tensor& self) {
