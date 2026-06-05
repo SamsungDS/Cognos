@@ -10,7 +10,9 @@ install_packages() {
         cmake
         debhelper
         g++
+        gcc-aarch64-linux-gnu
         git
+        libssl-dev
         python3-dev
         python3-virtualenv
         tar

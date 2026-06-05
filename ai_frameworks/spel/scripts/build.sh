@@ -13,7 +13,7 @@ TESTS_DIR="$PROJECT_ROOT/tests"
 VENV_DIR=/usr/local/svk/spel/venv
 
 # Default build options
-CMAKE_OPTIONS=()
+CMAKE_OPTIONS=("-DCMMDC_BACKEND_TYPE=sim")
 BUILD_RELEASE=false
 RUN_TESTS=false
 RUN_DEMO=false
@@ -28,7 +28,7 @@ help()
     # Display Help
     echo "Build script for $SVK_PROJECT_NAME"
     echo
-    echo "Syntax: build.sh [-r|t|d|h]"
+    echo "Syntax: build.sh [-r|t|d|w|h]"
     echo "options:"
     echo "-r | --release"
     echo "  Release build. Generates RPMs on Rockylinux or Debian Packages on Ubuntu."
@@ -38,6 +38,8 @@ help()
     echo "-d | --demo [BACKEND]"
     echo "  Run the Qwen3-0.6B demo script on the spel device."
     echo "  Optionally specify a SPEL backend name (e.g. openreg). Omit to use the default spel device."
+    echo "-w | --hw"
+    echo "  Build with cmmdc_hw backend instead of cmmdc_sim (default)."
     echo "-h | --help"
     echo "  Print this help."
     exit "$EXIT_CODE"
@@ -66,6 +68,10 @@ parse_options()
             DEMO_BACKEND="$1"
             shift
         fi
+        ;;
+        -w|--hw)
+        CMAKE_OPTIONS=("-DCMMDC_BACKEND_TYPE=hw")
+        shift
         ;;
         -h|--help)
         help
@@ -132,7 +138,9 @@ build_feature() {
     # Optionally execute tests
     # Convert CMAKE_OPTIONS array to space-separated string for environment variable
     CMAKE_OPTIONS_STR="${CMAKE_OPTIONS[*]:-}"
-    CMAKE_OPTIONS="$CMAKE_OPTIONS_STR" python -m pip install -v --no-build-isolation -e .
+    # Export CMAKE_ARGS as a space-separated string that setup.py will parse
+    export CMAKE_ARGS="$CMAKE_OPTIONS_STR"
+    python -m pip install -v --no-build-isolation -e .
     if $RUN_TESTS; then
         execute_tests
     else

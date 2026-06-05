@@ -15,7 +15,7 @@ IS_WINDOWS = platform.system() == "Windows"
 
 BASE_DIR = os.path.dirname(os.path.realpath(__file__))
 RUN_BUILD_DEPS = any(arg in {"clean", "dist_info"} for arg in sys.argv)
-CMAKE_OPTIONS = os.environ.get("CMAKE_OPTIONS", "")
+CMAKE_OPTIONS = os.environ.get("CMAKE_ARGS", "")
 
 
 def make_relative_rpath_args(path):
@@ -48,8 +48,10 @@ def build_deps():
         "-DCMAKE_INSTALL_PREFIX=" + os.path.realpath(os.path.join(BASE_DIR, "torch_spel")),
         "-DPYTHON_INCLUDE_DIR=" + sysconfig.get_paths().get("include"),
         "-DPYTORCH_INSTALL_DIR=" + get_pytorch_dir(),
-        CMAKE_OPTIONS,
     ]
+    # Split CMAKE_OPTIONS into separate arguments if it contains multiple options
+    if CMAKE_OPTIONS:
+        cmake_args.extend(CMAKE_OPTIONS.split())
 
     subprocess.check_call(["cmake", BASE_DIR] + cmake_args, cwd=build_dir, env=os.environ)
 

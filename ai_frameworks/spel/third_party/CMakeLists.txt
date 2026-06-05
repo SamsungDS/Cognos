@@ -13,10 +13,24 @@ foreach(backend_dir ${BACKEND_DIRS})
 
     # Get backend name from subdirectory
     get_filename_component(BACKEND_NAME ${backend_dir} NAME)
-    list(APPEND BACKEND_NAMES ${BACKEND_NAME})
-
-    # Add backend subdirectory
-    add_subdirectory(${backend_dir})
+    
+    message(STATUS "Checking backend: ${BACKEND_NAME}, CMMDC_BACKEND_TYPE=${CMMDC_BACKEND_TYPE}")
+    
+    # Filter based on CMMDC_BACKEND_TYPE
+    if(BACKEND_NAME STREQUAL "cmmdc_sim")
+      if (CMMDC_BACKEND_TYPE STREQUAL "sim")
+        list(APPEND BACKEND_NAMES ${BACKEND_NAME})
+        add_subdirectory(${backend_dir})
+      endif()
+    elseif(BACKEND_NAME STREQUAL "cmmdc_hw")
+      if (CMMDC_BACKEND_TYPE STREQUAL "hw")
+        list(APPEND BACKEND_NAMES ${BACKEND_NAME})
+        add_subdirectory(${backend_dir})
+      endif()
+    else()
+      list(APPEND BACKEND_NAMES ${BACKEND_NAME})
+      add_subdirectory(${backend_dir})
+    endif()
 
   endif()
 endforeach()
