@@ -36,16 +36,20 @@ void gemm_fp32(
     float *c_d,
     int32_t M, int32_t N, int32_t K,
     float alpha, float beta,
-    int32_t lda, int32_t ldb, int32_t ldc)
+    int32_t ldc,
+    int32_t a_stride0, int32_t a_stride1,
+    int32_t b_stride0, int32_t b_stride1)
 {
     LOG_DEBUG("gemm_fp32: M=%d, N=%d, K=%d, alpha=%.4f, beta=%.4f", M, N, K, alpha, beta);
-    LOG_DEBUG("lda=%d, ldb=%d, ldc=%d", lda, ldb, ldc);
+    LOG_DEBUG("ldc=%d", ldc);
+    LOG_DEBUG("a_stride0=%d, a_stride1=%d, b_stride0=%d, b_stride1=%d", a_stride0, a_stride1, b_stride0, b_stride1);
     
-    // Debug: print first few elements of input matrices
-    LOG_DEBUG("a_d[0..3]: %.4f %.4f %.4f %.4f",
-              a_d[0], a_d[1], a_d[2], a_d[3]);
-    LOG_DEBUG("b_d[0..3]: %.4f %.4f %.4f %.4f",
-              b_d[0], b_d[1], b_d[2], b_d[3]);
+    // Detect matrix layouts using stride information: is_column_major = (stride(0) == 1)
+    int a_is_column_major = (a_stride0 == 1);
+    int b_is_column_major = (b_stride0 == 1);
+    LOG_DEBUG("A layout: %s, B layout: %s",
+              a_is_column_major ? "column-major" : "row-major",
+              b_is_column_major ? "column-major" : "row-major");
     
     // Apply beta to C first: C = beta * C
     if (beta != 1.0f)
@@ -77,8 +81,6 @@ void gemm_fp32(
             // Process micro-blocks
             for (int mi = m; mi < m_end; mi++)
             {
-                const float *a_row = a_d + mi * lda;
-                
                 for (int ni = n; ni < n_end; ni++)
                 {
                     float sum = 0.0f;
@@ -86,7 +88,13 @@ void gemm_fp32(
                     // Compute dot product: C[mi,ni] = sum_k A[mi,k] * B[k,ni]
                     for (int k = 0; k < K; k++)
                     {
-                        sum += a_row[k] * b_d[k * ldb + ni];
+                        // Get A[mi,k] based on layout
+                        float a_val = a_is_column_major ? a_d[mi + k * M] : a_d[mi * a_stride0 + k];
+                        
+                        // Get B[k,ni] based on layout
+                        float b_val = b_is_column_major ? b_d[k + ni * K] : b_d[k * b_stride0 + ni];
+                        
+                        sum += a_val * b_val;
                     }
                     
                     // Accumulate into C with alpha scaling
@@ -136,7 +144,8 @@ int main(int argc, char *argv[])
 
     int32_t M, N, K;
     float alpha, beta;
-    int32_t lda, ldb, ldc;
+    int32_t ldc;
+    int32_t a_stride0, a_stride1, b_stride0, b_stride1;
 
     double start, end;
 
@@ -153,15 +162,19 @@ int main(int argc, char *argv[])
     K = d_args->K;
     alpha = d_args->alpha;
     beta = d_args->beta;
-    lda = d_args->lda;
-    ldb = d_args->ldb;
     ldc = d_args->ldc;
+    a_stride0 = d_args->a_stride0;
+    a_stride1 = d_args->a_stride1;
+    b_stride0 = d_args->b_stride0;
+    b_stride1 = d_args->b_stride1;
 
     LOG_DEBUG("GEMM: M=%d, N=%d, K=%d, alpha=%.4f, beta=%.4f", M, N, K, alpha, beta);
-    LOG_DEBUG("lda=%d, ldb=%d, ldc=%d", lda, ldb, ldc);
+    LOG_DEBUG("ldc=%d", ldc);
+    LOG_DEBUG("a_stride0=%d, a_stride1=%d, b_stride0=%d, b_stride1=%d", a_stride0, a_stride1, b_stride0, b_stride1);
 
     // Map Matrix A [M, K] (FP32)
-    d_a = mmap_aligned(d_args->a_d, (size_t)M * (size_t)lda * sizeof(float), fd);
+    // Total size is M * K regardless of layout
+    d_a = mmap_aligned(d_args->a_d, (size_t)M * (size_t)K * sizeof(float), fd);
     if (!d_a)
     {
         ret = EXIT_FAILURE;
@@ -170,7 +183,8 @@ int main(int argc, char *argv[])
     LOG_DEBUG("d_a: 0x%p", d_a);
 
     // Map Matrix B [K, N] (FP32)
-    d_b = mmap_aligned(d_args->b_d, (size_t)K * (size_t)ldb * sizeof(float), fd);
+    // Total size is K * N regardless of layout
+    d_b = mmap_aligned(d_args->b_d, (size_t)K * (size_t)N * sizeof(float), fd);
     if (!d_b)
     {
         ret = EXIT_FAILURE;
@@ -197,7 +211,7 @@ int main(int argc, char *argv[])
     
     // Execute GEMM
     LOG_DEBUG("About to call gemm_fp32");
-    gemm_fp32(d_a, d_b, d_c, M, N, K, alpha, beta, lda, ldb, ldc);
+    gemm_fp32(d_a, d_b, d_c, M, N, K, alpha, beta, ldc, a_stride0, a_stride1, b_stride0, b_stride1);
     
     end = now_us();
     

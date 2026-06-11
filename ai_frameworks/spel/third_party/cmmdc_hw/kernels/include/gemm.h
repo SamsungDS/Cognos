@@ -32,6 +32,10 @@ struct GEMMArgs
     int32_t lda;  // leading dimension of A
     int32_t ldb;  // leading dimension of B
     int32_t ldc;  // leading dimension of C
+    int32_t a_stride0; // stride[0] of A (for layout detection)
+    int32_t a_stride1; // stride[1] of A (for layout detection)
+    int32_t b_stride0; // stride[0] of B (for layout detection)
+    int32_t b_stride1; // stride[1] of B (for layout detection)
 };
 
 #ifdef __cplusplus

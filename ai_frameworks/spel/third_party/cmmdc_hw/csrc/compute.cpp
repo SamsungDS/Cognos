@@ -190,8 +190,11 @@ static SpelStatus cmmdc_hw_mm_fp32(
   args->K = (int32_t)K_a;
   args->alpha = 1.0f;
   args->beta = 0.0f;
-  args->lda = a->strides ? (int32_t)a->strides[0] : (int32_t)K_a;
-  args->ldb = b->strides ? (int32_t)b->strides[0] : (int32_t)N;
+  // Populate stride fields for kernel to detect layout
+  args->a_stride0 = a->strides ? (int32_t)a->strides[0] : (int32_t)K_a;
+  args->a_stride1 = a->strides ? (int32_t)a->strides[1] : 1;
+  args->b_stride0 = b->strides ? (int32_t)b->strides[0] : (int32_t)N;
+  args->b_stride1 = b->strides ? (int32_t)b->strides[1] : 1;
   args->ldc = out->strides ? (int32_t)out->strides[0] : (int32_t)N;
 
   // Get device pointer for args
@@ -219,6 +222,9 @@ static SpelStatus cmmdc_hw_mm_fp32(
     ndcDebug("gemm_main function not found in kernel map, skipping kernel launch\n");
     return SPEL_STATUS_FAILURE;
   }
+
+  // Flush CPU cache for output buffer to ensure we read the latest data
+  ndcMemFlushCpuCache(c_f32, c_bytes);
 
   // Free per-step buffers
   ndcDebug("Freeing per-step buffers\n");
