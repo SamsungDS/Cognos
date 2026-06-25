@@ -327,8 +327,6 @@ After adding your backend to `third_party/`, rebuild and test:
 # Run tests
 ./scripts/build.sh -t
 
-# Verify backend registration
-python -c "import torch_spel; torch_spel.initialize(); print(torch_spel.device_count())"
 ```
 
 ### Example Backends
@@ -337,3 +335,167 @@ See the following example implementations in this repository:
 
 - `third_party/openreg/` - Reference implementation based on PyTorch's OpenReg
 - `third_party/cmmdc_sim/` - CMMDC simulator backend demonstrating full implementation
+
+## Using SPEL Device in Python
+
+After building and installing SPEL, you can use the `spel` device in your Python code. The `torch_spel` module registers "spel" as a PrivateUse1 backend, making it accessible via `torch.spel`.
+
+### Basic Setup
+
+```python
+import torch       # This will autoload spel as a PrivateUse1 backend
+
+```
+
+### Device Query APIs
+
+**`device_count()`** - Returns the total number of SPEL devices available.
+
+```python
+import torch
+import torch_spel
+
+count = torch.spel.device_count()
+print(f"Number of devices: {count}")
+# Output example: Number of devices: 2
+```
+
+**`is_available()`** - Returns `True` if the SPEL backend is available.
+
+```python
+import torch
+import torch_spel
+
+if torch.spel.is_available():
+    print("SPEL backend is available")
+# Output example: SPEL backend is available
+```
+
+**`current_device()`** - Returns the index of the currently selected device.
+
+```python
+import torch
+import torch_spel
+
+current = torch.spel.current_device()
+print(f"Current device: {current}")
+# Output example: Current device: 0
+```
+
+**`set_device(device)`** - Sets the current device.
+
+```python
+import torch
+import torch_spel
+
+torch.spel.set_device(1)
+print(f"Current device: {torch.spel.current_device()}")
+# Output example: Current device: 1
+```
+
+**`device` context manager** - Temporarily change the current device.
+
+```python
+import torch
+import torch_spel
+
+# Set initial device
+torch.spel.set_device(0)
+print(f"Initial device: {torch.spel.current_device()}")
+# Output: Initial device: 0
+
+# Use device 1 in context
+with torch.spel.device(1):
+    print(f"Inside context: {torch.spel.current_device()}")
+    # Output: Inside context: 1
+
+# Back to original device
+print(f"After context: {torch.spel.current_device()}")
+# Output: After context: 0
+```
+
+### Backend Information APIs
+
+**`get_backend_name(device)`** - Returns the backend name for a specific device index.
+
+```python
+import torch
+import torch_spel
+
+# Get backend name for device 0
+backend = torch.spel.get_backend_name(0)
+print(f"Backend for device 0: {backend}")
+# Output example: Backend for device 0: spel_openreg
+```
+
+**`get_backend_mapping()`** - Returns a dictionary mapping all device indices to their backend names.
+
+```python
+import torch
+import torch_spel
+
+mapping = torch.spel.get_backend_mapping()
+print(f"Backend mapping: {mapping}")
+# Output example: Backend mapping: {0: 'spel_openreg', 1: 'spel_openreg'}
+
+# Iterate over devices and their backends
+for device_idx, backend_name in torch.spel.get_backend_mapping().items():
+    print(f"Device {device_idx} -> {backend_name}")
+# Output example:
+# Device 0 -> spel_cmmdc_sim
+# Device 1 -> spel_cmmdc_sim
+```
+
+### Creating Tensors on SPEL Device
+
+```python
+import torch
+import torch_spel
+
+torch.spel.init()
+
+# Create tensor on SPEL device
+if torch.spel.device_count() > 0:
+    torch.spel.set_device(0)
+
+    # Create tensor directly on spel device
+    x = torch.tensor([1.0, 2.0, 3.0], device='spel')
+    print(f"Tensor on device: {x.device}")
+    # Output example: Tensor on device: spel:0
+
+    # Create tensor with specific device index
+    y = torch.zeros(3, 4, device='spel:1')
+    print(f"Tensor shape: {y.shape}, device: {y.device}")
+    # Output example: Tensor shape: torch.Size([3, 4]), device: spel:1
+
+    # Move tensor between devices
+    z = x.to('spel:0')
+    print(f"Moved tensor: {z.device}")
+    # Output example: Moved tensor: spel:0
+```
+
+### Complete Example
+
+```python
+import torch
+import torch_spel
+
+# Initialize
+torch.spel.init()
+
+# Query device information
+print(f"Device count: {torch.spel.device_count()}")
+print(f"Is available: {torch.spel.is_available()}")
+print(f"Backend mapping: {torch.spel.get_backend_mapping()}")
+
+# Create and use tensors
+if torch.spel.device_count() > 0:
+    for i in range(torch.spel.device_count()):
+        with torch.spel.device(i):
+            tensor = torch.randn(2, 3)
+            backend = torch.spel.get_backend_name(i)
+            print(f"Device {i} ({backend}): {tensor.device}")
+```
+
+## Known issues
+- Recursive autoloading can happen when installing the release wheel and trying to run `import torch` while in the spel repo root. Jira: [internal link removed]

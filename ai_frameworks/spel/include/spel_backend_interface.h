@@ -71,37 +71,249 @@ typedef struct {
   // ... May require more fields in the future
 } SpelDeviceProperties;
 
-/* Mandatory for backends to implement */
+/**
+ * @brief Device management operations for PyTorch integration.
+ *
+ * These operations are mandatory for all SPEL backends to implement. They
+ * provide the fundamental device management primitives that PyTorch requires
+ * for device discovery, context management, and device introspection.
+ *
+ * @note PyTorch uses these operations for:
+ *       - Device enumeration (torch.device_count())
+ *       - Context switching (torch.set_device())
+ *       - Current device tracking (torch.current_device())
+ *       - Device information queries (torch.cuda.get_device_properties())
+ */
 typedef struct {
-  // Num devices available
+  /**
+   * @brief Returns the number of devices available.
+   *
+   * Queries the backend for the total number of devices present in the system.
+   * This is called during PyTorch initialization to determine the device range.
+   *
+   * @param[out] count Pointer to receive the device count. Must be non-NULL.
+   *                   On success, *count is set to the number of available
+   * devices. A return value of 0 indicates no devices are available.
+   *
+   * @return SpelStatus
+   *         - SPEL_STATUS_SUCCESS: Query succeeded
+   *         - SPEL_STATUS_FAILURE: Error querying device count
+   *
+   * @note PyTorch calls this during backend initialization to:
+   *       - Determine valid device indices (0 to count-1)
+   *       - Populate device iteration ranges
+   *       - Validate device index arguments in other operations
+   *
+   * @example
+   *   int count;
+   *   backend->device_ops.spel_device_count(&count);
+   *   // PyTorch will now know it can use devices 0 through count-1
+   */
   SpelStatus (*spel_device_count)(int* count);
-  // Set the current device
+
+  /**
+   * @brief Sets the current device for subsequent operations.
+   *
+   * Establishes the active device context for all following memory and compute
+   * operations. This is a thread-local setting that affects malloc, memcpy,
+   * and kernel launches until changed.
+   *
+   * @param[in] device_index Index of the device to make current. Must be in
+   *                         the range [0, device_count - 1].
+   *
+   * @return SpelStatus
+   *         - SPEL_STATUS_SUCCESS: Device context switched successfully
+   *         - SPEL_STATUS_FAILURE: Invalid device_index or context switch error
+   *         - SPEL_STATUS_DEVICE_ERROR: Device is unavailable or in error state
+   *
+   * @note PyTorch calls this operation when:
+   *       - User calls torch.set_device(index)
+   *       - A tensor is moved to a different device (.to(device))
+   *       - Entering a torch.device() context manager
+   *
+   * @warning All subsequent operations (malloc, memcpy, kernel launch) will
+   *          target this device until spel_set_device is called again.
+   *          Currently, thread-local state must be maintained by the backend.
+   */
   SpelStatus (*spel_set_device)(int device_index);
-  // Get the current device
+
+  /**
+   * @brief Queries the currently active device index.
+   *
+   * Returns the index of the device that is currently selected for operations
+   * in the calling thread.
+   *
+   * @param[out] device_index Pointer to receive the current device index.
+   *                          Must be non-NULL. On success, *device_index
+   *                          contains the index of the current device.
+   *
+   * @return SpelStatus
+   *         - SPEL_STATUS_SUCCESS: Query succeeded
+   *         - SPEL_STATUS_FAILURE: Error querying current device
+   *
+   * @note PyTorch calls this when:
+   *       - User queries torch.current_device()
+   *       - Creating a tensor without explicit device specification
+   *       - Querying tensor.device property
+   *
+   * @warning Must return the thread-local device context set by
+   * spel_set_device. Each thread maintains its own current device state.
+   */
   SpelStatus (*spel_get_device)(int* device_index);
-  // Get the device properties
+
+  /**
+   * @brief Retrieves detailed properties of the current device.
+   *
+   * Populates a SpelDeviceProperties structure with hardware capabilities and
+   * resource information for the currently selected device.
+   *
+   * @param[out] prop Pointer to a SpelDeviceProperties structure to be filled.
+   *                  Must be non-NULL. The backend writes device properties
+   *                  to this structure.
+   *
+   * @return SpelStatus
+   *         - SPEL_STATUS_SUCCESS: Properties retrieved successfully
+   *         - SPEL_STATUS_FAILURE: Error querying device properties
+   *         - SPEL_STATUS_DEVICE_ERROR: Current device is unavailable
+   *
+   * @note PyTorch uses device properties for:
+   *       - Kernel occupancy calculations and launch configuration
+   *       - Inductor compiler decisions (block sizes, thread counts)
+   *       - Memory allocation strategy selection
+   *       - Displaying device info in torch.cuda.get_device_properties()
+   *       - Determining supported features (FP16, BF16, etc.)
+   *       - Still in discussion if we are using the inductor for torch.compile,
+   *          will update when it is decided
+   *
+   * @warning The SpelDeviceProperties structure is queried by PyTorch's
+   *          Inductor compiler to make optimization decisions. Accurate
+   *          values for multiprocessor_count, max_threads_per_block, and
+   *          warp_size are critical for performance.
+   */
   SpelStatus (*spel_get_device_properties)(SpelDeviceProperties* prop);
 } SpelDeviceOps;
 
-/* Mandatory for backends to implement */
+/**
+ * @brief Memory operations for device memory management.
+ *
+ * These operations are mandatory for all SPEL backends to implement. They
+ * provide the fundamental memory management primitives required for tensor
+ * allocation, deallocation, and data movement.
+ */
 typedef struct {
-  // Allocate nbytes on the given device and return the pointer to device memory
+  /**
+   * @brief Allocates memory on the device.
+   *
+   * Allocates nbytes bytes of device memory and returns a pointer
+   * to the allocated memory. The allocated memory is uninitialized.
+   *
+   * @param[out] ptr Pointer to receive the device memory address. Must be
+   *                 non-NULL. On success, *ptr is set to the allocated memory.
+   *                 On failure, *ptr should be set to NULL.
+   * @param[in] nbytes Number of bytes to allocate.
+   *
+   * @return SpelStatus
+   *         - SPEL_STATUS_SUCCESS: Allocation succeeded
+   *         - SPEL_STATUS_OUT_OF_MEMORY: Insufficient device memory
+   *         - SPEL_STATUS_FAILURE: Other allocation error
+   *
+   * @note The returned pointer must be accessible from the currently
+   *       selected device (as set by spel_set_device).
+   */
   SpelStatus (*spel_malloc)(void** ptr, size_t nbytes);
-  // Free the memory on device_index
+
+  /**
+   * @brief Frees memory previously allocated on the device.
+   *
+   * Deallocates memory that was previously allocated with spel_malloc.
+   * After this call, the pointer must not be used.
+   *
+   * @param[in] ptr Pointer to device memory to free. If NULL, the function
+   *                returns immediately without error.
+   *
+   * @return SpelStatus
+   *         - SPEL_STATUS_SUCCESS: Free succeeded
+   *         - SPEL_STATUS_FAILURE: Error freeing memory (e.g., invalid pointer)
+   *
+   * @note The pointer must have been allocated on the currently selected
+   *       device. Behavior is undefined if ptr was not allocated via
+   *       spel_malloc or has already been freed.
+   */
   SpelStatus (*spel_free)(void* ptr);
-  // Copy nbytes from src to dst; direction can be an enum for d2d, h2d, d2h
+
+  /**
+   * @brief Copies memory between host and device.
+   *
+   * Copies nbytes bytes of data from source to destination. Copy direction
+   * based on direction parameter
+   *
+   * @param[out] dst Destination pointer for the copy operation.
+   * @param[in] src Source pointer for the copy operation.
+   * @param[in] nbytes Number of bytes to copy. Must be greater than 0.
+   * @param[in] direction Direction of the copy operation. Common values:
+   *                      - 0: Host to Device (H2D)
+   *                      - 1: Device to Host (D2H)
+   *                      - 2: Device to Device (D2D)
+   *
+   * @return SpelStatus
+   *         - SPEL_STATUS_SUCCESS: Copy succeeded
+   *         - SPEL_STATUS_FAILURE: Copy error (e.g., invalid pointers)
+   *         - SPEL_STATUS_NOT_IMPLEMENTED: Direction not supported
+   *
+   */
   SpelStatus (*spel_memcpy)(
       void* dst,
       const void* src,
       size_t nbytes,
       SpelMemcpyKind direction);
-  // Fills count*sizeof(float) bytes with value at memory pointed to by ptr
-  // This only supports 32 bit dtype, use fill for any value that is not 0
+
+  /**
+   * @brief Fills device memory with a floating-point value.
+   *
+   * Writes the given float value to count consecutive float elements
+   * starting at ptr. This is optimized for 32-bit floating-point values
+   * and is typically used for zero-initialization or simple fills.
+   *
+   * @param[in] ptr Pointer to device memory to fill. Must be non-NULL.
+   * @param[in] value The float value to write to each element.
+   * @param[in] count Number of float elements to write. The total number
+   *                  of bytes written is count * sizeof(float).
+   *
+   * @return SpelStatus
+   *         - SPEL_STATUS_SUCCESS: Fill succeeded
+   *         - SPEL_STATUS_FAILURE: Fill error (e.g., invalid pointer)
+   *
+   * @note This operation is specifically for float (32-bit) values.
+   *       For other dtypes, use spel_fill instead. This is commonly
+   *       used for zero-initialization (value = 0.0f).
+   */
   SpelStatus (*spel_memset)(void* ptr, float value, int64_t count);
-  // Fill num_elems*SpelDtype with scalar_value at memory pointed to by ptr
-  // To support memsetting different dtypes, backends must implement this for
-  // their hardware. scalar_value is a host-side pointer to a single element of
-  // SpelDtype.
+
+  /**
+   * @brief Fills device memory with a typed scalar value.
+   *
+   * Writes the scalar value to num_elems elements of the specified dtype
+   * starting at ptr. This operation supports various dtypes and is
+   * used when spel_memset is insufficient (e.g., for int16, bfloat16, etc.).
+   *
+   * @param[in] ptr Pointer to device memory to fill. Must be non-NULL.
+   * @param[in] num_elems Number of elements to fill, not bytes.
+   * @param[in] scalar_value Host-side pointer to a single scalar value of
+   *                         the specified dtype. The backend reads this
+   *                         value and replicates it to all elements.
+   * @param[in] dtype The data type of the elements being filled. Determines
+   *                  the size and interpretation of scalar_value.
+   *
+   * @return SpelStatus
+   *         - SPEL_STATUS_SUCCESS: Fill succeeded
+   *         - SPEL_STATUS_FAILURE: Fill error (e.g., invalid pointer)
+   *
+   * @note scalar_value must point to memory on the host containing a
+   *       single value of the specified dtype. For example, if dtype is
+   *       SPEL_DTYPE_FLOAT32, scalar_value should point to a float.
+   *       If dtype is SPEL_DTYPE_INT64, scalar_value should point to
+   *       an int64_t.
+   */
   SpelStatus (*spel_fill)(
       void* ptr,
       size_t num_elems,
