@@ -4,6 +4,8 @@
 #include <c10/util/Exception.h>
 #include <c10/util/Logging.h>
 
+#include <algorithm>
+#include <array>
 #include <iostream>
 #include <stdexcept>
 
@@ -46,6 +48,44 @@ bool SpelRegistry::validate_backend_apis(
         "Backend '",
         name,
         "' missing mandatory API: spel_memcpy, skipping registration")
+    return false;
+  }
+
+  if (!validate_profiler_ops(name, desc)) {
+    return false;
+  }
+
+  return true;
+}
+
+/* The SpelProfilerOps contract is optional but all-or-nothing: a backend either
+ * implements every field (real device timing) or leaves the whole struct NULL
+ * (framework falls back to host-clock degraded mode). A partially filled table
+ * is a programming error and is rejected like a missing mandatory API. */
+bool SpelRegistry::validate_profiler_ops(
+    const std::string& name,
+    const SpelBackendDescriptor* desc) const {
+  const SpelProfilerOps& ops = desc->profiler_ops;
+  const std::array<bool, 6> set = {
+      ops.prof_supported != nullptr,
+      ops.prof_set_enabled != nullptr,
+      ops.event_create != nullptr,
+      ops.event_destroy != nullptr,
+      ops.event_record != nullptr,
+      ops.event_elapsed_ns != nullptr};
+  const auto set_count = std::count(set.begin(), set.end(), true);
+
+  if (const auto total = static_cast<std::ptrdiff_t>(set.size());
+      set_count != 0 && set_count != total) {
+    TORCH_WARN(
+        "Backend '",
+        name,
+        "' has a partially-filled SpelProfilerOps table (",
+        set_count,
+        "/",
+        total,
+        " pointers set); it must implement all fields or none, "
+        "skipping registration")
     return false;
   }
 

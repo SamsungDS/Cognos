@@ -413,6 +413,74 @@ TEST_F(SpelRegistryValidationTest, BackendMissingFree_IsRejected) {
 }
 
 // ============================================================================
+// Tests for the optional SpelProfilerOps contract
+// ============================================================================
+
+// Dummy profiler-op implementations for building partial/full tables.
+namespace {
+int dummy_prof_supported(int) {
+  return 1;
+}
+void dummy_prof_set_enabled(int, int) {}
+void* dummy_event_create(int) {
+  return nullptr;
+}
+void dummy_event_destroy(void*) {}
+void dummy_event_record(void*, int) {}
+int64_t dummy_event_elapsed_ns(const void*, const void*) {
+  return 0;
+}
+} // namespace
+
+// GTest 3: a partially-filled SpelProfilerOps table is rejected at
+// registration.
+TEST_F(SpelRegistryValidationTest, BackendPartialProfilerOps_IsRejected) {
+  auto desc = createBackendDescriptor("partial_profiler");
+
+  // Set 5 of the 6 profiler-op pointers (event_elapsed_ns left NULL).
+  desc.profiler_ops.prof_supported = dummy_prof_supported;
+  desc.profiler_ops.prof_set_enabled = dummy_prof_set_enabled;
+  desc.profiler_ops.event_create = dummy_event_create;
+  desc.profiler_ops.event_destroy = dummy_event_destroy;
+  desc.profiler_ops.event_record = dummy_event_record;
+  desc.profiler_ops.event_elapsed_ns = nullptr;
+
+  local_registry.register_backend("partial_profiler", &desc);
+  local_registry.initialize_backends();
+
+  // Rejected like a missing mandatory API => not added.
+  EXPECT_EQ(local_registry.device_count(), 0);
+}
+
+// A fully-filled SpelProfilerOps table registers normally.
+TEST_F(SpelRegistryValidationTest, BackendFullProfilerOps_IsAccepted) {
+  auto desc = createBackendDescriptor("full_profiler");
+
+  desc.profiler_ops.prof_supported = dummy_prof_supported;
+  desc.profiler_ops.prof_set_enabled = dummy_prof_set_enabled;
+  desc.profiler_ops.event_create = dummy_event_create;
+  desc.profiler_ops.event_destroy = dummy_event_destroy;
+  desc.profiler_ops.event_record = dummy_event_record;
+  desc.profiler_ops.event_elapsed_ns = dummy_event_elapsed_ns;
+
+  local_registry.register_backend("full_profiler", &desc);
+  local_registry.initialize_backends();
+
+  EXPECT_EQ(local_registry.device_count(), 1);
+}
+
+// An all-NULL SpelProfilerOps table is legal (degraded host-clock mode).
+TEST_F(SpelRegistryValidationTest, BackendNullProfilerOps_IsAccepted) {
+  auto desc = createBackendDescriptor("null_profiler");
+  // profiler_ops left zero-initialized by createBackendDescriptor.
+
+  local_registry.register_backend("null_profiler", &desc);
+  local_registry.initialize_backends();
+
+  EXPECT_EQ(local_registry.device_count(), 1);
+}
+
+// ============================================================================
 // Tests for init/shutdown and device_count failure paths
 // ============================================================================
 

@@ -164,6 +164,44 @@ typedef struct {
   SpelStatus (*div_)(SpelTensorDesc* self, const SpelTensorDesc* other);
 } SpelComputeOps;
 
+/* Deferred device-timing contract. Pure C, no torch headers.
+ *
+ * Optional: a backend either implements ALL fields or leaves the whole struct
+ * zero/NULL. All-NULL => the framework uses host-clock degraded mode for this
+ * backend. A PARTIALLY filled struct is rejected at registration (treated like
+ * a missing mandatory API).
+ *
+ * Timing uses CUDA-event semantics: an event marks a position in the device's
+ * execution order, and elapsed time is resolved later against timestamps the
+ * device itself wrote at kernel-body boundaries.
+ *
+ * NOTE: there is intentionally no synchronize op here. A synchronize() API
+ * should be added once we have backends that support async execution, we should
+ * add that information as part of the design document before integrating fully
+ */
+typedef struct {
+  /* 0 => framework uses host-clock degraded mode for this local device. */
+  int (*prof_supported)(int local_device);
+
+  /* Toggled at profiler session start/stop so backends only pay
+   * stamping/collection cost while profiling is active. */
+  void (*prof_set_enabled)(int local_device, int enabled);
+
+  /* Allocate/free an opaque event handle for the given local device. */
+  void* (*event_create)(int local_device);
+  void (*event_destroy)(void* ev);
+
+  /* Mark a position in the device's execution order. Conceptually stamped by
+   * the DEVICE when execution reaches it. MUST be cheap and non-blocking. */
+  void (*event_record)(void* ev, int local_device);
+
+  /* Device-clock ns between the device's observation of the two markers;
+   * body-only for bracketed kernels. Returns 0 for host-only spans (no device
+   * work between markers). Negative return = error (e.g. dropped ring records).
+   * Both events must be on the same device. MAY block (readback/sync). */
+  int64_t (*event_elapsed_ns)(const void* start, const void* end);
+} SpelProfilerOps;
+
 /* Mandatory for backends to implement */
 typedef struct {
   const char* backend_name;
@@ -178,6 +216,8 @@ typedef struct {
   SpelMemoryOps memory_ops;
   SpelComputeOps compute_ops;
   // TODO: Add stream
+
+  SpelProfilerOps profiler_ops;
 } SpelBackendDescriptor;
 
 #define SPEL_EXPORT __attribute__((visibility("default")))

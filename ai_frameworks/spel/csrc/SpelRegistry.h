@@ -224,6 +224,21 @@ class SPEL_EXPORT SpelRegistry {
       const SpelBackendDescriptor* desc) const;
 
   /**
+   * @brief Validates the optional SpelProfilerOps contract.
+   *
+   * The profiler-ops table is optional: a backend implements every field (real
+   * device timing) or leaves the whole struct NULL (host-clock degraded mode).
+   * A partially-filled table is rejected like a missing mandatory API.
+   *
+   * @param name Backend name for logging purposes
+   * @param desc Pointer to the backend descriptor to validate
+   * @return true if the table is all-set or all-NULL, false if partially filled
+   */
+  bool validate_profiler_ops(
+      const std::string& name,
+      const SpelBackendDescriptor* desc) const;
+
+  /**
    * @brief Builds the global device mapping from registered backends.
    *
    * Iterates through all registered backends and creates a linear mapping
