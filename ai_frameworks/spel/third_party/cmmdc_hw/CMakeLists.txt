@@ -14,12 +14,22 @@ set(CMAKE_CXX_VISIBILITY_PRESET default)
 set(CMAKE_BUILD_WITH_INSTALL_RPATH False)
 set(CMAKE_BUILD_TYPE "")
 
+# SPEL root path - can be overridden with -DSPEL_ROOT=/path/to/spel
+if(NOT DEFINED SPEL_ROOT)
+    set(SPEL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+endif()
+
 # NDC API path - can be overridden with -DNDC_API_PATH=/path/to/ndc-api
-set(NDC_API_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../../ndc/ndc-api-DSRA" CACHE PATH "Path to NDC API directory")
+set(NDC_API_PATH "${CMAKE_CURRENT_SOURCE_DIR}/ndc-api" CACHE PATH "Path to NDC API directory")
 
 add_library(${LIBRARY_NAME} SHARED
             ${CMAKE_CURRENT_SOURCE_DIR}/csrc/compute.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/cmmdc_hw_backend.cpp)
+
+# Define SPEL_ROOT as a compile definition
+target_compile_definitions(${LIBRARY_NAME} PRIVATE
+    SPEL_ROOT="${SPEL_ROOT}"
+)
 
 target_include_directories(${LIBRARY_NAME} PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}

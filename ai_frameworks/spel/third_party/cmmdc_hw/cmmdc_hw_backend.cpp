@@ -153,7 +153,7 @@ static SpelStatus cmmdc_hw_init(void) {
   }
   
   // Load all kernel binaries ending with _main
-  const char* kernels_dir = "build/third_party/cmmdc_hw/kernels";
+  const char* kernels_dir = SPEL_ROOT "/build/third_party/cmmdc_hw/kernels";
   SpelStatus load_status = load_kernel_binaries(kernels_dir);
   if (load_status != SPEL_STATUS_SUCCESS) {
     ndcDebug("Failed to load any kernel binaries\n");
@@ -291,9 +291,11 @@ static SpelStatus cmmdc_hw_memcpy(
       break;
     }
     case SPEL_MEMCPY_D2D: {
-      // Device to Device copy - NDC API doesn't support D2D
-      ndcDebug("cmmdc_hw_memcpy: D2D - not supported by NDC API\n");
-      return SPEL_STATUS_NOT_IMPLEMENTED;
+      // Device to Device copy
+      ndcDebug("cmmdc_hw_memcpy: D2D - calling ndcMemcpyDtoD\n");
+      ndcMemcpyDtoD(dst, src, nbytes);
+      ndcDebug("cmmdc_hw_memcpy: D2D - ndcMemcpyDtoD completed successfully\n");
+      break;
     }
     default: {
       ndcDebug("cmmdc_hw_memcpy: Unknown direction %d\n", direction);
