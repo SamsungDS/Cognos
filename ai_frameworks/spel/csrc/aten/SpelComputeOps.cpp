@@ -43,6 +43,7 @@ SpelTensorDesc to_spel_tensor_desc(const at::Tensor& tensor) {
       .strides = tensor.strides().data(),
       .storage_offset = static_cast<size_t>(tensor.storage_offset()),
       .nbytes = tensor.numel() * tensor.itemsize(),
+      .is_contiguous = tensor.is_contiguous() ? 1 : 0,
   };
 }
 

@@ -15,6 +15,7 @@
 #include <include/spel_backend_interface.h>
 #include <log.h>
 #include "kernels/include/gemm.h"
+#include "kernels/include/mul.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -317,5 +318,234 @@ SpelStatus cmmdc_hw_mm(
     default:
       // Other dtypes not supported for matmul
       return SPEL_STATUS_NOT_IMPLEMENTED;
+    }
   }
-}
+  
+  /**
+   * @brief Element-wise multiplication kernel for FP32 tensors
+   *
+   * This function performs element-wise multiplication of two FP32 tensors:
+   * out[i] = input[i] * other[i]
+   *
+   * @param a First input tensor
+   * @param b Second input tensor
+   * @param out Output tensor
+   * @return SPEL_STATUS_SUCCESS on success, error code otherwise
+   */
+  static SpelStatus cmmdc_hw_mul_fp32(
+      const SpelTensorDesc* a,
+      const SpelTensorDesc* b,
+      SpelTensorDesc* out) {
+    ndcDebug("cmmdc_hw_mul_fp32: starting\n");
+    
+    // Validate inputs - check for nullptr first before dereferencing
+    if (!a || !b || !out) {
+      ndcDebug("cmmdc_hw_mul_fp32: nullptr input detected (a=%p, b=%p, out=%p)\n", a, b, out);
+      return SPEL_STATUS_FAILURE;
+    }
+    
+    // Validate dtypes - all must be FP32
+    if (a->dtype != SPEL_DTYPE_FLOAT32 || b->dtype != SPEL_DTYPE_FLOAT32 || out->dtype != SPEL_DTYPE_FLOAT32) {
+      ndcDebug("cmmdc_hw_mul_fp32: dtype mismatch (a=%d, b=%d, out=%d) - only FP32 supported\n",
+               a->dtype, b->dtype, out->dtype);
+      return SPEL_STATUS_NOT_IMPLEMENTED;
+    }
+    
+    // Check if tensors are contiguous - only support contiguous case
+    if (!a->is_contiguous) {
+      ndcDebug("cmmdc_hw_mul_fp32: input tensor 'a' is not contiguous\n");
+      return SPEL_STATUS_NOT_IMPLEMENTED;
+    }
+    
+    if (!b->is_contiguous) {
+      ndcDebug("cmmdc_hw_mul_fp32: input tensor 'b' is not contiguous\n");
+      return SPEL_STATUS_NOT_IMPLEMENTED;
+    }
+    
+    if (!out->is_contiguous) {
+      ndcDebug("cmmdc_hw_mul_fp32: output tensor 'out' is not contiguous\n");
+      return SPEL_STATUS_NOT_IMPLEMENTED;
+    }
+    
+    // Calculate number of elements in input tensor
+    int64_t num_elements = 1;
+    for (int i = 0; i < a->ndim; i++) {
+      num_elements *= a->shape[i];
+    }
+    
+    // Calculate number of elements in other tensor
+    int64_t b_elements = 1;
+    for (int i = 0; i < b->ndim; i++) {
+      b_elements *= b->shape[i];
+    }
+    
+    // Calculate number of elements in output tensor
+    int64_t out_elements = 1;
+    for (int i = 0; i < out->ndim; i++) {
+      out_elements *= out->shape[i];
+    }
+    
+    // Support scalar broadcasting: other can be a scalar (1 element)
+    if (b_elements != 1 && b_elements != num_elements) {
+      ndcDebug("cmmdc_hw_mul_fp32: element count mismatch (a=%ld, b=%ld) - broadcasting not supported\n",
+               num_elements, b_elements);
+      return SPEL_STATUS_NOT_IMPLEMENTED;
+    }
+    
+    // Validate output has same number of elements as input, if not fallback to CPU
+    if (num_elements != out_elements) {
+      ndcDebug("cmmdc_hw_mul_fp32: output element count mismatch (a=%ld, out=%ld)\n",
+               num_elements, out_elements);
+      return SPEL_STATUS_NOT_IMPLEMENTED;
+    }
+  
+    // Calculate buffer sizes
+    size_t a_bytes = (size_t)num_elements * sizeof(float);
+    size_t b_bytes = (size_t)b_elements * sizeof(float);
+    size_t out_bytes = (size_t)out_elements * sizeof(float);
+    
+    ndcDebug("cmmdc_hw_mul_fp32: num_elements=%ld, b_elements=%ld, out_elements=%ld\n",
+             num_elements, b_elements, out_elements);
+    ndcDebug("cmmdc_hw_mul_fp32: a_bytes=%zu, b_bytes=%zu, out_bytes=%zu\n",
+             a_bytes, b_bytes, out_bytes);
+  
+    // Get host pointers for data buffers
+    const float* input_f32 = (const float*)a->data;
+    const float* other_f32 = (const float*)b->data;
+    float* out_f32 = (float*)out->data;
+    
+    // Check if other is a scalar
+    int use_scalar = (b_elements == 1);
+    float scalar_value = use_scalar ? other_f32[0] : 0.0f;
+    
+    // Get device pointers for data buffers
+    ndcDebug("Getting device pointers for data buffers\n");
+    ndcDebug("  input_f32=%p, other_f32=%p, out_f32=%p\n", input_f32, other_f32, out_f32);
+    
+    void* input_d_ptr = NULL;
+    void* other_d_ptr = NULL;
+    void* out_d_ptr = NULL;
+    if (NDC_SUCCESS != ndcMemGetDevicePointer(&input_d_ptr, (void*)input_f32) ||
+        NDC_SUCCESS != ndcMemGetDevicePointer(&out_d_ptr, (void*)out_f32)) {
+      ndcDebug("Failed to get device pointers for data buffers\n");
+      return SPEL_STATUS_FAILURE;
+    }
+    // Only get device pointer for other if not using scalar
+    if (!use_scalar) {
+      if (NDC_SUCCESS != ndcMemGetDevicePointer(&other_d_ptr, (void*)other_f32)) {
+        ndcDebug("Failed to get device pointer for other buffer\n");
+        return SPEL_STATUS_FAILURE;
+      }
+    }
+    ndcDebug("  input_d_ptr=%p, other_d_ptr=%p, out_d_ptr=%p, use_scalar=%d\n",
+             input_d_ptr, other_d_ptr, out_d_ptr, use_scalar);
+  
+    // Allocate args structure using NDC memory allocation
+    ndcDebug("Allocating args structure\n");
+    MulArgs* args = NULL;
+    NDCresult ret = ndcMemAlloc((void**)&args, sizeof(MulArgs));
+    if (ret != NDC_SUCCESS) {
+      ndcDebug("Failed to allocate mul args\n");
+      return SPEL_STATUS_FAILURE;
+    }
+  
+    // Populate kernel args with device addresses
+    ndcDebug("Populating kernel args\n");
+    args->input_d = (uint64_t)input_d_ptr;
+    args->other_d = (uint64_t)other_d_ptr;
+    args->out_d = (uint64_t)out_d_ptr;
+    args->num_elements = num_elements;
+    args->scalar = scalar_value;  // Scalar value for scalar multiplication
+    args->use_scalar = use_scalar;  // Flag to indicate if scalar should be used
+  
+    ndcDebug("mul args: input_d=0x%lx, other_d=0x%lx, out_d=0x%lx, num_elements=%ld, scalar=%.4f, use_scalar=%d\n",
+             args->input_d, args->other_d, args->out_d, args->num_elements, args->scalar, args->use_scalar);
+  
+    // Get device pointer for args
+    ndcDebug("Getting device pointer for args\n");
+    void* args_d_ptr = NULL;
+    if (NDC_SUCCESS != ndcMemGetDevicePointer(&args_d_ptr, args)) {
+      ndcDebug("Failed to get device pointer for args\n");
+      ndcMemFree(args);
+      return SPEL_STATUS_FAILURE;
+    }
+    ndcDebug("  args_d_ptr=%p\n", args_d_ptr);
+    ndcMemFlushCpuCache(args, sizeof(MulArgs));
+  
+    // Use global context - NDC must be initialized
+    ndcDebug("Using global NDC context\n");
+    if (!g_ndc_initialized) {
+      ndcDebug("NDC not initialized, cannot launch kernel\n");
+      return SPEL_STATUS_FAILURE;
+    }
+    
+    ndcDebug("Launching with global function\n");
+    // Look up the mul_main function from the kernel map
+    auto it = g_kernel_functions.find("mul_main");
+    if (it != g_kernel_functions.end() && it->second != nullptr) {
+      ndcLaunchFunc(it->second, (void*)args_d_ptr);
+    } else {
+      ndcDebug("mul_main function not found in kernel map, skipping kernel launch\n");
+      return SPEL_STATUS_FAILURE;
+    }
+    ndcDebug("mul kernel launched successfully\n");
+  
+    // Flush CPU cache for output buffer to ensure we read the latest data
+    ndcMemFlushCpuCache(out_f32, out_bytes);
+  
+    // Free args structure
+    ndcDebug("Freeing args structure\n");
+    ndcMemFree(args);
+  
+    ndcDebug("cmmdc_hw_mul_fp32: completed successfully\n");
+    return SPEL_STATUS_SUCCESS;
+  }
+  
+  /**
+   * @brief Element-wise multiplication dispatch function
+   *
+   * This function dispatches to the appropriate multiplication implementation
+   * based on the tensor dtypes.
+   *
+   * @param a First input tensor
+   * @param b Second input tensor
+   * @param out Output tensor
+   * @return SPEL_STATUS_SUCCESS on success, error code otherwise
+   */
+  SpelStatus cmmdc_hw_mul(
+      const SpelTensorDesc* a,
+      const SpelTensorDesc* b,
+      SpelTensorDesc* out) {
+    if (!a || !b || !out) {
+      ndcDebug("cmmdc_hw_mul: nullptr input detected (a=%p, b=%p, out=%p)\n", a, b, out);
+      return SPEL_STATUS_FAILURE;
+    }
+    
+    ndcDebug("cmmdc_hw_mul: a_dtype=%d, b_dtype=%d, out_dtype=%d\n",
+             a->dtype, b->dtype, out->dtype);
+    
+    // Dispatch based on dtype
+    switch (a->dtype) {
+      case SPEL_DTYPE_FLOAT32:
+        // Check environment variable at runtime to enable/disable hardware mul
+        if (getenv("ENABLE_CMMDC_HW_MUL_FP32") != nullptr) {
+          return cmmdc_hw_mul_fp32(a, b, out);
+        } else {
+          return SPEL_STATUS_NOT_IMPLEMENTED;
+        }
+  
+      case SPEL_DTYPE_FLOAT16:
+        return SPEL_STATUS_NOT_IMPLEMENTED;
+        
+      case SPEL_DTYPE_BFLOAT16:
+        return SPEL_STATUS_NOT_IMPLEMENTED;
+  
+      case SPEL_DTYPE_FLOAT64:
+        // TODO: Add float64 support
+        return SPEL_STATUS_NOT_IMPLEMENTED;
+  
+      default:
+        // Other dtypes not supported for mul
+        return SPEL_STATUS_NOT_IMPLEMENTED;
+    }
+  }

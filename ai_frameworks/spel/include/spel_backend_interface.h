@@ -330,6 +330,7 @@ typedef struct {
   const int64_t* strides; /* array of length ndim (element-based)*/
   size_t storage_offset; /* in elements                         */
   size_t nbytes; /* total storage size in bytes         */
+  int is_contiguous; /* 1 if tensor is contiguous, 0 otherwise */
 } SpelTensorDesc;
 
 /**

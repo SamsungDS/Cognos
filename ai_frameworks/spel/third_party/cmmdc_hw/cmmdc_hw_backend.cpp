@@ -17,13 +17,25 @@
 /* Logging state - initialized from environment variable */
 int cmmdc_hw_verbose = -1;
 
+// Forward declarations for functions defined in compute.cpp
+extern SpelStatus cmmdc_hw_mm(
+    const SpelTensorDesc* a,
+    const SpelTensorDesc* b,
+    SpelTensorDesc* out);
+
+extern SpelStatus cmmdc_hw_mul(
+    const SpelTensorDesc* a,
+    const SpelTensorDesc* b,
+    SpelTensorDesc* out);
+
 // Current device index (thread_local for thread safety)
 static thread_local int NDC_CUR_DEVICE = -1;
 
 // Global NDC context, module, and function (initialized once)
 NDCdevice g_dev;
 NDCcontext g_ctx;
-NDCmodule g_module;
+// Store separate module handles for each kernel to avoid conflicts
+std::map<std::string, NDCmodule> g_kernel_modules;
 std::map<std::string, NDCfunction> g_kernel_functions;
 bool g_ndc_initialized = false;
 
@@ -70,8 +82,17 @@ static SpelStatus load_kernel_binaries(const char* kernels_dir) {
 
     ndcDebug("Loading kernel binary: %s\n", full_path.c_str());
     
-    // Load the module
-    NDCresult err = ndcLoadModule(g_module, full_path.c_str());
+    // Create a separate module handle for each kernel to avoid conflicts
+    NDCmodule kernel_module = nullptr;
+    NDCresult err = ndcCreateModule(g_ctx, &kernel_module);
+    if (err != NDC_SUCCESS) {
+      ndcDebug("Failed to create module for: %s\n", full_path.c_str());
+      closedir(dir);
+      return SPEL_STATUS_FAILURE;
+    }
+    
+    // Load the kernel binary into the module
+    err = ndcLoadModule(kernel_module, full_path.c_str());
     if (err != NDC_SUCCESS) {
       ndcDebug("Failed to load module: %s\n", full_path.c_str());
       closedir(dir);
@@ -80,14 +101,15 @@ static SpelStatus load_kernel_binaries(const char* kernels_dir) {
 
     // Get the function from the module
     NDCfunction func = nullptr;
-    err = ndcGetFunc(g_module, full_path.c_str(), &func);
+    err = ndcGetFunc(kernel_module, full_path.c_str(), &func);
     if (err != NDC_SUCCESS) {
       ndcDebug("Failed to get function from module: %s\n", full_path.c_str());
       closedir(dir);
       return SPEL_STATUS_FAILURE;
     }
 
-    // Store the function in the map
+    // Store the module and function in separate maps
+    g_kernel_modules[filename] = kernel_module;
     g_kernel_functions[filename] = func;
     ndcDebug("Successfully loaded kernel: %s\n", filename.c_str());
     loaded_count++;
@@ -143,11 +165,6 @@ static SpelStatus cmmdc_hw_init(void) {
   }
   
   err = ndcCreateContext(&g_ctx, 0, g_dev);
-  if (err != NDC_SUCCESS) {
-    return SPEL_STATUS_FAILURE;
-  }
-  
-  err = ndcCreateModule(g_ctx, &g_module);
   if (err != NDC_SUCCESS) {
     return SPEL_STATUS_FAILURE;
   }
@@ -421,24 +438,6 @@ static SpelStatus cmmdc_hw_add(
   return SPEL_STATUS_NOT_IMPLEMENTED;
 }
 
-static SpelStatus cmmdc_hw_mul(
-    const SpelTensorDesc* a,
-    const SpelTensorDesc* b,
-    SpelTensorDesc* out) {
-  if (!a || !b || !out) {
-    ndcDebug("cmmdc_hw_mul: nullptr input detected (a=%p, b=%p, out=%p)\n", a, b, out);
-    return SPEL_STATUS_FAILURE;
-  }
-  (void)a;
-  (void)b;
-  (void)out;
-  return SPEL_STATUS_NOT_IMPLEMENTED;
-}
-
-extern SpelStatus cmmdc_hw_mm(
-    const SpelTensorDesc* a,
-    const SpelTensorDesc* b,
-    SpelTensorDesc* out);
 
 static SpelStatus cmmdc_hw_mean(
     const SpelTensorDesc* input,
