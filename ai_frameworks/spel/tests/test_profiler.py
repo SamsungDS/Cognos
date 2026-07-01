@@ -282,6 +282,110 @@ class TestProfiler(TestCase):
         self.assertTrue(any("backward" in name.lower() for name in event_names))
 
 
+class TestProfilerBackendKernel(TestCase):
+    """Smoke test: a backend mm surfaces a framework ``spel::mm`` row whose
+    device-body time is positive and strictly less than its CPU span.
+
+    This is the Step 7 end-to-end check of deferred device timing. The
+    ``spel::mm`` row is emitted by RECORD_FUNCTION around the backend compute
+    call (csrc/aten/SpelComputeOps.cpp); its Self SPEL column is resolved from
+    backend ``SpelProfilerOps`` (cmmdc_sim host clock / cmmdc_hw device ring),
+    while its Self CPU column is the host wall-clock of the whole launch. Device
+    body < CPU span is the property the old D1 record-time sampling violated.
+    """
+
+    backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+
+    cmmdc_sim_devices = [idx for idx, name in backend_mapping.items() if name == "spel_cmmdc_sim"]
+    cmmdc_hw_devices = [idx for idx, name in backend_mapping.items() if name == "spel_cmmdc_hw"]
+    sim_device_0 = cmmdc_sim_devices[0] if cmmdc_sim_devices else None
+    hw_device_0 = cmmdc_hw_devices[0] if cmmdc_hw_devices else None
+
+    def _assert_spel_mm_device_timing(self, global_idx, strict_less=True):
+        """Profile two mm calls on the given global device and assert the
+        spel::mm row has a positive device body bounded by its CPU span.
+
+        ``strict_less`` requires device body < CPU span (true launch overhead,
+        cmmdc_hw). For the inline cmmdc_sim mock the kernel runs on the host
+        thread and its timestamps are sampled at the same RECORD_FUNCTION
+        boundaries as the CPU timer, so the device span equals the CPU span up
+        to clock granularity — only ``<=`` is guaranteed there."""
+        dev = "{}:{}".format(self.backend, global_idx)
+        x = torch.randn(64, 64, device=dev)
+        y = torch.randn(64, 64, device=dev)
+
+        # torch.spel.profile() allocates the backend ring for the scope; the
+        # autograd profiler must nest inside it so device timestamps resolve.
+        with torch.spel.profile():
+            with autograd_profile(use_device="spel") as prof:
+                for _ in range(2):
+                    torch.mm(x, y)
+
+            # key_averages() is only populated after the autograd block exits,
+            # but the ring must still be alive (inside torch.spel.profile()).
+            averages = prof.key_averages()
+
+        names = [a.key for a in averages]
+        spel_rows = [a for a in averages if a.key == "spel::mm"]
+        self.assertTrue(
+            spel_rows,
+            "expected a spel::mm row, got: {}".format(names),
+        )
+        self.assertTrue(any("aten::mm" in n for n in names))
+
+        row = spel_rows[0]
+        # Device body must be measured and positive (deferred ring resolved).
+        self.assertGreater(
+            row.self_device_time_total,
+            0,
+            "spel::mm self device time should be > 0",
+        )
+        # ...and bounded by the host CPU span of the same row. For real
+        # hardware this is strict — the launch overhead the device clock never
+        # sees. For the inline mock the "device" timestamps are CLOCK_MONOTONIC
+        # samples taken at the same RECORD_FUNCTION boundaries as the CPU timer
+        # (read a few instructions apart in record()), so the two spans coincide
+        # up to clock jitter that can land on either side; allow a small band.
+        if strict_less:
+            self.assertLess(
+                row.self_device_time_total,
+                row.self_cpu_time_total,
+                "device body ({}) should be < CPU span ({})".format(
+                    row.self_device_time_total, row.self_cpu_time_total
+                ),
+            )
+        else:
+            # 10% relative + 50us absolute slack absorbs clock-read jitter
+            # between the CPU and device samples on the inline path.
+            bound = row.self_cpu_time_total * 1.10 + 50.0
+            self.assertLessEqual(
+                row.self_device_time_total,
+                bound,
+                "device body ({}) should be ~<= CPU span ({}); bound {}".format(
+                    row.self_device_time_total, row.self_cpu_time_total, bound
+                ),
+            )
+
+    @skipIfTorchDynamo()
+    def test_spel_mm_device_timing_cmmdc_sim(self):
+        """cmmdc_sim (inline mock) resolves a positive device body <= CPU span."""
+        if self.sim_device_0 is None:
+            self.skipTest("No spel_cmmdc_sim devices available")
+        self._assert_spel_mm_device_timing(self.sim_device_0, strict_less=False)
+
+    @skipIfTorchDynamo()
+    def test_spel_mm_device_timing_cmmdc_hw(self):
+        """cmmdc_hw real kernel-over-CXL ring (gated on ENABLE_CMMDC_HW_MM_FP32)."""
+        import os
+
+        if self.hw_device_0 is None:
+            self.skipTest("No spel_cmmdc_hw devices available")
+        if os.environ.get("ENABLE_CMMDC_HW_MM_FP32") is None:
+            self.skipTest("ENABLE_CMMDC_HW_MM_FP32 not set; cmmdc_hw mm disabled")
+        self._assert_spel_mm_device_timing(self.hw_device_0, strict_less=True)
+
+
 class TestProfilerEdgeCases(TestCase):
     """Test edge cases and error conditions for profiler."""
 
@@ -586,6 +690,62 @@ class TestProfilerPerformance(TestCase):
         events = prof.function_events
         self.assertGreater(len(events), 0)
         self.assertLess(elapsed, 60.0)  # Should complete within 1 minute
+
+
+class TestProfilingToggle(TestCase):
+    """Exercise the torch.spel profiling-enable binding and profile() scope.
+
+    Drives _setProfilingEnabled in torch_spel/csrc/Module.cpp directly (the
+    bool-check, lazy-init, and Py_True comparison) independent of whether a
+    profiler-capable backend is present.
+    """
+
+    backend = "spel"
+    backend_mapping = torch.spel.get_backend_mapping()
+    cmmdc_sim_devices = [idx for idx, name in backend_mapping.items() if name == "spel_cmmdc_sim"]
+
+    @skipIfTorchDynamo()
+    def test_set_profiling_enabled_toggle(self):
+        """set_profiling_enabled(True/False) round-trips without error."""
+        torch.spel.set_profiling_enabled(True)
+        torch.spel.set_profiling_enabled(False)
+
+    @skipIfTorchDynamo()
+    def test_set_profiling_enabled_rejects_non_bool(self):
+        """The raw _set_profiling_enabled binding TORCH_CHECKs for a bool arg."""
+        import torch_spel
+
+        with self.assertRaises((TypeError, RuntimeError)):
+            torch_spel._C._set_profiling_enabled(1)
+
+    @skipIfTorchDynamo()
+    def test_profile_context_manager_toggles(self):
+        """torch.spel.profile() enables on enter and disables on exit."""
+        with torch.spel.profile():
+            x = torch.randn(8, 8, device="spel")
+            x + x
+
+    @skipIfTorchDynamo()
+    def test_copy_stats_within_profile_scope(self):
+        """copy_stats keeps working while profiling is enabled."""
+        torch.spel.reset_copy_stats()
+        with torch.spel.profile():
+            torch.ones(256, dtype=torch.float32).to("spel")
+        self.assertEqual(torch.spel.copy_stats()["h2d_count"], 1)
+
+    @skipIfTorchDynamo()
+    def test_cmmdc_sim_backend_present_for_device_timing(self):
+        """Sanity guard: the cmmdc_sim profiler-capable backend is built in.
+
+        TestProfilerBackendKernel.test_spel_mm_device_timing_cmmdc_sim covers the
+        spel.cpp ``supported`` / route-to-backend timing path, but silently skips
+        when no cmmdc_sim device exists. This asserts the backend is present so
+        that coverage path is actually exercised in this build.
+        """
+        self.assertTrue(
+            self.cmmdc_sim_devices,
+            "spel_cmmdc_sim backend missing; profiler real-backend path uncovered",
+        )
 
 
 if __name__ == "__main__":

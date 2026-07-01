@@ -1,5 +1,6 @@
 #include "Copy.h"
 
+#include <runtime/SpelFunctions.h>
 #include "SpelRegistry.h"
 
 #include <ATen/ops/empty_strided.h>
@@ -28,6 +29,7 @@ void invoke_spel_memcpy(
       static_cast<int>(direction),
       ", backend=",
       backend->backend_name);
+  c10::spel::record_copy(direction, static_cast<int64_t>(nbytes));
 }
 
 at::Tensor cpu_like(const at::Tensor& t) {

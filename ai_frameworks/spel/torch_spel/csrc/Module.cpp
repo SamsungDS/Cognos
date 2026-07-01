@@ -127,6 +127,45 @@ PyObject* _getBackendMapping(PyObject* self, PyObject* noargs) {
   END_HANDLE_TH_ERRORS
 }
 
+PyObject* _getCopyStats(PyObject* self, PyObject* noargs) {
+  HANDLE_TH_ERRORS
+  auto stats = c10::spel::get_copy_stats();
+  PyObject* d = PyDict_New();
+  TORCH_CHECK(d != nullptr, "Failed to create dict");
+  auto set = [&](const char* key, int64_t val) {
+    PyObject* v = PyLong_FromLongLong(val);
+    TORCH_CHECK(v != nullptr, "Failed to create value");
+    PyDict_SetItemString(d, key, v);
+    Py_DECREF(v);
+  };
+  set("h2d_count", stats.h2d_count);
+  set("d2h_count", stats.d2h_count);
+  set("d2d_count", stats.d2d_count);
+  set("h2d_bytes", stats.h2d_bytes);
+  set("d2h_bytes", stats.d2h_bytes);
+  set("d2d_bytes", stats.d2d_bytes);
+  return d;
+  END_HANDLE_TH_ERRORS
+}
+
+PyObject* _resetCopyStats(PyObject* self, PyObject* noargs) {
+  HANDLE_TH_ERRORS
+  c10::spel::reset_copy_stats();
+  Py_RETURN_NONE;
+  END_HANDLE_TH_ERRORS
+}
+
+PyObject* _setProfilingEnabled(PyObject* self, PyObject* arg) {
+  HANDLE_TH_ERRORS
+  TORCH_CHECK(
+      PyBool_Check(arg), "_set_profiling_enabled expects a bool argument");
+  torch::utils::device_lazy_init(at::kPrivateUse1);
+  c10::spel::set_profiling_enabled(arg == Py_True);
+
+  Py_RETURN_NONE;
+  END_HANDLE_TH_ERRORS
+}
+
 // LITERALINCLUDE START: SPEL MODULE METHODS
 static PyMethodDef methods[] = {
     {"_init", _initExtension, METH_NOARGS, nullptr},
@@ -138,6 +177,9 @@ static PyMethodDef methods[] = {
     {"_get_device_count", _getDeviceCount, METH_NOARGS, nullptr},
     {"_get_backend_name", _getSpelBackendName, METH_O, nullptr},
     {"_get_backend_mapping", _getBackendMapping, METH_NOARGS, nullptr},
+    {"_set_profiling_enabled", _setProfilingEnabled, METH_O, nullptr},
+    {"_get_copy_stats", _getCopyStats, METH_NOARGS, nullptr},
+    {"_reset_copy_stats", _resetCopyStats, METH_NOARGS, nullptr},
     {nullptr, nullptr, 0, nullptr}};
 // LITERALINCLUDE END: SPEL MODULE METHODS
 /*

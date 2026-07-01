@@ -31,6 +31,12 @@ def parse_args():
         action="store_true",
         help="Validate model output and exit non-zero if incorrect. For use in CI.",
     )
+    parser.add_argument(
+        "--profile",
+        action="store_true",
+        help="Profile inference with the legacy autograd profiler and print a "
+        "table sorted by self device time (only meaningful with --device spel).",
+    )
     return parser.parse_args()
 
 
@@ -70,7 +76,7 @@ def load_model(model_path, device, dtype):
     return tokenizer, model
 
 
-def run_inference(tokenizer, model, prompt):
+def run_inference(tokenizer, model, prompt, profile=False):
     messages = [{"role": "user", "content": prompt}]
     text = tokenizer.apply_chat_template(
         messages,
@@ -82,11 +88,29 @@ def run_inference(tokenizer, model, prompt):
 
     model_inputs = tokenizer([text], return_tensors="pt").to(model.device)
 
-    with torch.no_grad():
-        generated_ids = model.generate(
-            **model_inputs,
-            max_new_tokens=10,
-        )
+    def _generate():
+        with torch.no_grad():
+            return model.generate(**model_inputs, max_new_tokens=8)
+
+    if profile:
+        from torch.autograd.profiler import profile as autograd_profile
+
+        is_spel = model.device.type == "spel"
+        # torch.spel.profile() toggles backend timestamp collection for its
+        # scope; the autograd profiler must nest inside it so spel device
+        # timestamps resolve. Use a no-op context for non-spel devices.
+        import contextlib
+
+        spel_ctx = torch.spel.profile() if is_spel else contextlib.nullcontext()
+        with spel_ctx:
+            with autograd_profile(
+                use_device="spel" if is_spel else None
+            ) as prof:
+                generated_ids = _generate()
+            sort_key = "self_device_time_total" if is_spel else "self_cpu_time_total"
+            print(prof.key_averages().table(sort_by=sort_key, row_limit=25))
+    else:
+        generated_ids = _generate()
 
     output_ids = generated_ids[0][len(model_inputs.input_ids[0]):].tolist()
 
@@ -126,7 +150,9 @@ def main():
     tokenizer, model = load_model(model_path, device, dtype)
     print(model.__class__.__module__)
 
-    _, content = run_inference(tokenizer, model, "What is the capital of France?")
+    _, content = run_inference(
+        tokenizer, model, "What is the capital of France?", profile=args.profile
+    )
     print("content:", content)
 
     if args.check:

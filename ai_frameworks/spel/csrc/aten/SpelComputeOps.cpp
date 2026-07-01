@@ -6,6 +6,7 @@
 #include <ATen/RedispatchFunctions.h>
 #include <ATen/native/CPUFallback.h>
 #include <ATen/native/DispatchStub.h>
+#include <ATen/record_function.h>
 
 namespace at::spel::compute {
 
@@ -58,6 +59,7 @@ template <typename OutOp>
 SpelStatus run_out_op(
     OutOp op,
     const std::string& op_name,
+    const char* record_name,
     const at::Tensor& self,
     const at::Tensor& other,
     at::Tensor& out) {
@@ -74,6 +76,7 @@ SpelStatus run_out_op(
         self.device() == other.device(),
         "Expected all tensors to be on the same device");
     other_desc = at::spel::compute::to_spel_tensor_desc(other);
+    RECORD_FUNCTION(record_name, {});
     status = op(&self_desc, &other_desc, &out_desc);
     LOG(INFO) << "[torch_spel] Called " << op_name
               << " for SPEL device, return code: " << status;
@@ -135,6 +138,7 @@ at::Tensor& wrapper_mm_out(
   SpelTensorDesc out_desc = at::spel::compute::to_spel_tensor_desc(out);
 
   if (backend->compute_ops.mm) {
+    RECORD_FUNCTION("spel::mm", {});
     SpelStatus status =
         backend->compute_ops.mm(&self_desc, &mat2_desc, &out_desc);
     LOG(INFO) << "[torch_spel] Called mm.out for SPEL device, return code: "
@@ -189,7 +193,12 @@ at::Tensor& wrapper_add_out(
   SpelStatus status = SPEL_STATUS_NOT_IMPLEMENTED;
   if (alpha_is_one && backend->compute_ops.add) {
     status = at::spel::compute::run_out_op(
-        backend->compute_ops.add, std::string("add.out"), self, other, out);
+        backend->compute_ops.add,
+        std::string("add.out"),
+        "spel::add",
+        self,
+        other,
+        out);
   }
 
   if (status == SPEL_STATUS_NOT_IMPLEMENTED) {
@@ -235,7 +244,12 @@ at::Tensor& wrapper_mul_out(
   SpelStatus status = SPEL_STATUS_NOT_IMPLEMENTED;
   if (backend->compute_ops.mul) {
     status = at::spel::compute::run_out_op(
-        backend->compute_ops.mul, std::string("mul.out"), self, other, out);
+        backend->compute_ops.mul,
+        std::string("mul.out"),
+        "spel::mul",
+        self,
+        other,
+        out);
   }
 
   if (status == SPEL_STATUS_NOT_IMPLEMENTED) {
@@ -280,6 +294,7 @@ at::Tensor& wrapper_mean_out(
 
   SpelStatus status = SPEL_STATUS_NOT_IMPLEMENTED;
   if (backend->compute_ops.mean) {
+    RECORD_FUNCTION("spel::mean", {});
     status = backend->compute_ops.mean(
         &self_desc, dim_ptr, ndims, keepdim, &out_desc);
     LOG(INFO) << "[torch_spel] Called mean.out for SPEL device, return code: "
@@ -352,6 +367,7 @@ at::Tensor& wrapper_cat_out(
 
   SpelStatus status = SPEL_STATUS_NOT_IMPLEMENTED;
   if (backend->compute_ops.cat) {
+    RECORD_FUNCTION("spel::cat", {});
     status = backend->compute_ops.cat(
         desc_ptrs.data(), tensors_vec.size(), dim, &out_desc);
     LOG(INFO) << "[torch_spel] Called cat.out for SPEL device, return code: "
@@ -402,6 +418,7 @@ at::Tensor& wrapper_div__tensor(at::Tensor& self, const at::Tensor& other) {
     other_desc = at::spel::compute::to_spel_tensor_desc(other);
     SpelStatus status = SPEL_STATUS_NOT_IMPLEMENTED;
     if (backend->compute_ops.div_) {
+      RECORD_FUNCTION("spel::div_", {});
       status = backend->compute_ops.div_(&self_desc, &other_desc);
       LOG(INFO)
           << "[torch_spel] Called div_.Tensor for SPEL device, return code: "

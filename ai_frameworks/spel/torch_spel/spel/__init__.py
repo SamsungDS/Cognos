@@ -59,6 +59,47 @@ def set_device(device) -> None:
 # LITERALINCLUDE END: PYTHON SET DEVICE FUNCTION
 
 
+def set_profiling_enabled(enabled: bool) -> None:
+    r"""Toggle backend profiler collection across every spel device.
+
+    Backends that implement ``SpelProfilerOps`` start/stop stamping device
+    timestamps; backends without it are unaffected (host-clock degraded mode).
+    """
+    _lazy_init()
+    torch_spel._C._set_profiling_enabled(bool(enabled))
+
+
+class profile:
+    r"""Context-manager that enables backend profiling for its scope.
+
+    Wrap a profiled session so backends only pay the timestamp-collection cost
+    while active::
+
+        with torch.spel.profile(), torch.autograd.profiler.profile(
+            use_device="spel"
+        ) as prof:
+            ...
+    """
+
+    def __enter__(self):
+        set_profiling_enabled(True)
+        return self
+
+    def __exit__(self, type, value, traceback):
+        set_profiling_enabled(False)
+        return False
+
+
+def copy_stats() -> dict:
+    """Return H2D/D2H/D2D copy counts and bytes since the last reset_copy_stats()."""
+    return torch_spel._C._get_copy_stats()
+
+
+def reset_copy_stats() -> None:
+    """Reset all copy counters to zero."""
+    torch_spel._C._reset_copy_stats()
+
+
 def init():
     _lazy_init()
 
@@ -90,6 +131,10 @@ __all__ = [
     "get_backend_name",
     "get_backend_mapping",
     "set_device",
+    "set_profiling_enabled",
+    "profile",
+    "copy_stats",
+    "reset_copy_stats",
     "initial_seed",
     "is_available",
     "init",
