@@ -40,6 +40,8 @@ At least one host device and the CMMDC memory device (MRVL device with Linux OS)
 
 ### Build the Backend Library with SPEL
 
+Clone the NDC-API repo into this directory (third_party/cmmdc_hw). You can get it from `http://github.com/opencomputeproject/samsung-ndc`
+
 First build the NDC code:
 
 ```bash
@@ -53,6 +55,20 @@ Then under the spel repo, run:
 ```
 
 This should compile both the kernels and SPEL.
+
+### Release Wheel Packaging
+
+A release wheel built with `./scripts/build.sh -r -w` is self-contained: it bundles
+`libndc.so` (the pre-built NDC host library) and the ARM kernel binaries alongside
+`libcmmdc_hw.so`. The precondition is unchanged — the NDC API must be cloned and built at
+`third_party/cmmdc_hw/ndc-api/build/` before running the wheel build; if `libndc.so` is
+missing the install step fails loudly.
+
+After `pip install`, the backend resolves `libndc.so` via its `$ORIGIN` rpath and locates the
+kernel binaries (installed to `torch_spel/lib/cmmdc_kernels/`) relative to its own `.so`, so no
+manual copying or environment variables are required for artifact discovery. The runtime region
+config `/etc/ndc.conf` is *not* bundled and must still be created per machine (see
+[Hardware Dependencies Setup](#6-hardware-dependencies-setup)).
 
 ### Kernel Binary Loading
 

@@ -22,6 +22,9 @@ sudo ./scripts/dependencies/install.sh
 
 # Or install directly to the venv set up by install.sh and run UTs
 ./scripts/build.sh -t
+
+# To build with CMM-DC support instead of using the simulator, follow the instructions in third_party/cmmdc_hw to set up ndc-api build and add the -w option to the build script
+./scripts/build.sh -r -w
 ```
 ### Demo
 

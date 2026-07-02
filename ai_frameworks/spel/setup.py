@@ -133,6 +133,7 @@ def main():
             "lib/*.dylib*",
             "lib/*.dll",
             "lib/*.lib",
+            "lib/cmmdc_kernels/*",
         ]
     }
 

@@ -11,6 +11,7 @@ extern "C" {
 #include "csrc/profiler.h"
 
 #include <dirent.h>
+#include <dlfcn.h>
 #include <sys/stat.h>
 #include <cstdlib>
 #include <cstring>
@@ -54,6 +55,25 @@ static bool ends_with(const std::string& str, const std::string& suffix) {
   }
   return str.compare(str.length() - suffix.length(), suffix.length(), suffix) ==
       0;
+}
+
+/* Resolve the kernels directory relative to this shared library's location.
+ * The kernel binaries are installed beside libcmmdc_hw.so in a cmmdc_kernels/
+ * subdirectory, so the lookup is relocatable and survives pip install. */
+static std::string resolve_kernels_dir() {
+  Dl_info info;
+  // Use the address of this function to identify the containing .so.
+  if (dladdr(reinterpret_cast<void*>(&resolve_kernels_dir), &info) == 0 ||
+      info.dli_fname == nullptr) {
+    ndcDebug("dladdr failed to resolve libcmmdc_hw.so path\n");
+    return std::string();
+  }
+  std::string so_path(info.dli_fname);
+  std::string so_dir(".");
+  if (size_t slash = so_path.find_last_of('/'); slash != std::string::npos) {
+    so_dir = so_path.substr(0, slash);
+  }
+  return so_dir + "/cmmdc_kernels";
 }
 
 /* Helper function to load all kernel binaries ending with _main */
@@ -184,9 +204,15 @@ static SpelStatus cmmdc_hw_init(void) {
     return SPEL_STATUS_FAILURE;
   }
   
-  // Load all kernel binaries ending with _main
-  const char* kernels_dir = SPEL_ROOT "/build/third_party/cmmdc_hw/kernels";
-  SpelStatus load_status = load_kernel_binaries(kernels_dir);
+  // Load all kernel binaries ending with _main, located beside this .so.
+  std::string kernels_dir = resolve_kernels_dir();
+  if (kernels_dir.empty()) {
+    ndcDebug("Failed to resolve kernels directory\n");
+    g_ndc_initialized = false;
+    NDC_CUR_DEVICE = 0;
+    return SPEL_STATUS_SUCCESS;  // Allow backend to load; HW matmul falls back to CPU
+  }
+  SpelStatus load_status = load_kernel_binaries(kernels_dir.c_str());
   if (load_status != SPEL_STATUS_SUCCESS) {
     ndcDebug("Failed to load any kernel binaries\n");
     g_ndc_initialized = false;

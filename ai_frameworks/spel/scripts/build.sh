@@ -236,6 +236,8 @@ build_deb() {
 
     # Only build Debian Package on supported OS
     if [[ "$ID" == "ubuntu" ]]; then
+        CMAKE_OPTIONS_STR="${CMAKE_OPTIONS[*]:-}"
+        export CMAKE_ARGS="$CMAKE_OPTIONS_STR"
         python -m build --wheel --no-isolation
     else
         echo "Skipping $SVK_PROJECT_NAME Debian package build for OS: $ID"
