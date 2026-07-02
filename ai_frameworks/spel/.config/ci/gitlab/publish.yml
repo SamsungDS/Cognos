@@ -31,19 +31,20 @@ publish release artifacts - Nexus:
   script:
     - |
       find ./$ARTIFACTS_DIR/ -type f -name "*.whl" -exec sh -c \
-          ' \
-            FILEPATH="$1"
-            FILENAME="$(basename "$FILEPATH")"
-            PYPI_REPO_NAME="spel"
-            if ! curl --fail --verbose --user "$NEXUS_USER:$NEXUS_SECRET" \
-                -X POST "$NEXUS_URL/service/rest/v1/components?repository=$PYPI_REPO_NAME" \
-                -H "accept: application/json" \
-                -H "Content-Type: multipart/form-data" \
-                -F "pypi.asset=@$FILEPATH"; then
-              echo "ERROR: Failed to upload $FILENAME to $NEXUS_URL"
-              exit 1
-            fi
-          ' shell {} \;
+        ' \
+          FILEPATH="$1"
+          FILENAME="$(basename "$FILEPATH")"
+          PYPI_REPO_NAME="spel"
+          NEXUS_REST_URL="${NEXUS_URL%/repository}/service/rest/v1/components"
+          if ! curl --fail --verbose --user "$NEXUS_USER:$NEXUS_SECRET" \
+              -X POST "$NEXUS_REST_URL?repository=$PYPI_REPO_NAME" \
+              -H "accept: application/json" \
+              -H "Content-Type: multipart/form-data" \
+              -F "pypi.asset=@$FILEPATH"; then
+            echo "ERROR: Failed to upload $FILENAME to $NEXUS_URL"
+            exit 1
+          fi
+        ' shell {} \;
   parallel:
     matrix:
       - OS: ubuntu24
