@@ -17,6 +17,8 @@ extern "C" {
 #include <log.h>
 }
 #include "kernels/include/gemm.h"
+#include "kernels/include/mul.h"
+#include "kernels/include/div.h"
 #include "kernels/include/launch_record.h"
 #include "launch_record_resolve.h"
 #include "profiler.h"
@@ -831,6 +833,252 @@ SpelStatus cmmdc_hw_mm(
   
       default:
         // Other dtypes not supported for mul
+        return SPEL_STATUS_NOT_IMPLEMENTED;
+    }
+  }
+
+  static SpelStatus cmmdc_hw_div_fp32(
+      SpelTensorDesc* self,
+      const SpelTensorDesc* other,
+      SpelTensorDesc* out,
+      float alpha) {
+    ndcDebug("cmmdc_hw_div_fp32: starting\n");
+    
+    // Element-wise division kernel for FP32 tensors
+    // Supports both tensor-tensor and tensor-scalar division
+    
+    if (!self || !other || !out) {
+      ndcDebug("cmmdc_hw_div_fp32: nullptr input detected (self=%p, other=%p, out=%p)\n", self, other, out);
+      return SPEL_STATUS_FAILURE;
+    }
+    
+    // Validate dtypes - all must be FP32
+    if (self->dtype != SPEL_DTYPE_FLOAT32 ||
+        other->dtype != SPEL_DTYPE_FLOAT32 ||
+        out->dtype != SPEL_DTYPE_FLOAT32) {
+      ndcDebug("cmmdc_hw_div_fp32: dtype mismatch (self=%d, other=%d, out=%d) - only FP32 supported\n",
+               self->dtype, other->dtype, out->dtype);
+      return SPEL_STATUS_NOT_IMPLEMENTED;
+    }
+    
+    // Check if tensors are contiguous - only support contiguous case
+    if (!self->is_contiguous) {
+      ndcDebug("cmmdc_hw_div_fp32: input tensor 'self' is not contiguous\n");
+      return SPEL_STATUS_NOT_IMPLEMENTED;
+    }
+    
+    if (!other->is_contiguous) {
+      ndcDebug("cmmdc_hw_div_fp32: input tensor 'other' is not contiguous\n");
+      return SPEL_STATUS_NOT_IMPLEMENTED;
+    }
+    
+    if (!out->is_contiguous) {
+      ndcDebug("cmmdc_hw_div_fp32: output tensor 'out' is not contiguous\n");
+      return SPEL_STATUS_NOT_IMPLEMENTED;
+    }
+    
+    // Calculate number of elements in input tensor
+    int64_t num_elements = 1;
+    for (int i = 0; i < self->ndim; i++) {
+      num_elements *= self->shape[i];
+    }
+    
+    // Calculate number of elements in other tensor
+    int64_t other_elements = 1;
+    for (int i = 0; i < other->ndim; i++) {
+      other_elements *= other->shape[i];
+    }
+    
+    // Calculate number of elements in output tensor
+    int64_t out_elements = 1;
+    for (int i = 0; i < out->ndim; i++) {
+      out_elements *= out->shape[i];
+    }
+    
+    // Support scalar broadcasting: other can be a scalar (1 element)
+    if (other_elements != 1 && other_elements != num_elements) {
+      ndcDebug("cmmdc_hw_div_fp32: element count mismatch (self=%ld, other=%ld) - broadcasting not supported\n",
+               num_elements, other_elements);
+      return SPEL_STATUS_NOT_IMPLEMENTED;
+    }
+    
+    // Validate output has same number of elements as input
+    if (num_elements != out_elements) {
+      ndcDebug("cmmdc_hw_div_fp32: output element count mismatch (self=%ld, out=%ld)\n",
+               num_elements, out_elements);
+      return SPEL_STATUS_NOT_IMPLEMENTED;
+    }
+    
+    // Calculate buffer sizes
+    size_t self_bytes = (size_t)num_elements * sizeof(float);
+    size_t other_bytes = (size_t)other_elements * sizeof(float);
+    size_t out_bytes = (size_t)out_elements * sizeof(float);
+    
+    ndcDebug("cmmdc_hw_div_fp32: num_elements=%ld, other_elements=%ld, out_elements=%ld\n",
+             num_elements, other_elements, out_elements);
+    ndcDebug("cmmdc_hw_div_fp32: self_bytes=%zu, other_bytes=%zu, out_bytes=%zu\n",
+             self_bytes, other_bytes, out_bytes);
+  
+    // Get host pointers for data buffers
+    const float* input_f32 = (const float*)self->data;
+    const float* other_f32 = (const float*)other->data;
+    float* out_f32 = (float*)out->data;
+    
+    // Check if other is a scalar
+    int use_scalar = (other_elements == 1);
+    float scalar_value = use_scalar ? other_f32[0] : 0.0f;
+    
+    // Get device pointers for data buffers
+    ndcDebug("Getting device pointers for data buffers\n");
+    ndcDebug("  input_f32=%p, other_f32=%p, out_f32=%p\n", input_f32, other_f32, out_f32);
+    
+    void* input_d_ptr = NULL;
+    void* other_d_ptr = NULL;
+    void* out_d_ptr = NULL;
+    if (NDC_SUCCESS != ndcMemGetDevicePointer(&input_d_ptr, (void*)input_f32) ||
+        NDC_SUCCESS != ndcMemGetDevicePointer(&out_d_ptr, (void*)out_f32)) {
+      ndcDebug("Failed to get device pointers for data buffers\n");
+      return SPEL_STATUS_FAILURE;
+    }
+    // Only get device pointer for other if not using scalar
+    if (!use_scalar) {
+      if (NDC_SUCCESS != ndcMemGetDevicePointer(&other_d_ptr, (void*)other_f32)) {
+        ndcDebug("Failed to get device pointer for other buffer\n");
+        return SPEL_STATUS_FAILURE;
+      }
+    }
+    ndcDebug("  input_d_ptr=%p, other_d_ptr=%p, out_d_ptr=%p, use_scalar=%d\n",
+             input_d_ptr, other_d_ptr, out_d_ptr, use_scalar);
+  
+    // Allocate args structure using NDC memory allocation
+    ndcDebug("Allocating args structure\n");
+    DivArgs* args = NULL;
+    NDCresult ret = ndcMemAlloc((void**)&args, sizeof(DivArgs));
+    if (ret != NDC_SUCCESS) {
+      ndcDebug("Failed to allocate div args\n");
+      return SPEL_STATUS_FAILURE;
+    }
+  
+    // Populate kernel args with device addresses
+    ndcDebug("Populating kernel args\n");
+    args->input_d = (uint64_t)input_d_ptr;
+    args->other_d = (uint64_t)other_d_ptr;
+    args->out_d = (uint64_t)out_d_ptr;
+    args->num_elements = num_elements;
+    args->alpha = alpha;
+    args->scalar = scalar_value;
+    args->use_scalar = use_scalar;
+  
+    ndcDebug("div args: input_d=0x%lx, other_d=0x%lx, out_d=0x%lx, num_elements=%ld, alpha=%.4f, scalar=%.4f, use_scalar=%d\n",
+             args->input_d, args->other_d, args->out_d, args->num_elements, args->alpha, args->scalar, args->use_scalar);
+  
+    // Get device pointer for args
+    ndcDebug("Getting device pointer for args\n");
+    void* args_d_ptr = NULL;
+    if (NDC_SUCCESS != ndcMemGetDevicePointer(&args_d_ptr, args)) {
+      ndcDebug("Failed to get device pointer for args\n");
+      ndcMemFree(args);
+      return SPEL_STATUS_FAILURE;
+    }
+    ndcDebug("  args_d_ptr=%p\n", args_d_ptr);
+    ndcMemFlushCpuCache(args, sizeof(DivArgs));
+  
+    // Use global context - NDC must be initialized
+    ndcDebug("Using global NDC context\n");
+    if (!g_ndc_initialized) {
+      ndcDebug("NDC not initialized, cannot launch kernel\n");
+      return SPEL_STATUS_FAILURE;
+    }
+    
+    ndcDebug("Launching with global function\n");
+    // Look up the div_main function from the kernel map
+    auto it = g_kernel_functions.find("div_main");
+    if (it != g_kernel_functions.end() && it->second != nullptr) {
+      ndcLaunchFunc(it->second, (void*)args_d_ptr);
+    } else {
+      ndcDebug("div_main function not found in kernel map, skipping kernel launch\n");
+      return SPEL_STATUS_FAILURE;
+    }
+    ndcDebug("div kernel launched successfully\n");
+  
+    // Flush CPU cache for output buffer to ensure we read the latest data
+    ndcMemFlushCpuCache(out_f32, out_bytes);
+  
+    // Free args structure
+    ndcDebug("Freeing args structure\n");
+    ndcMemFree(args);
+  
+    ndcDebug("cmmdc_hw_div_fp32: completed successfully\n");
+    return SPEL_STATUS_SUCCESS;
+  }
+
+SpelStatus cmmdc_hw_div_(
+    SpelTensorDesc* self,
+    const SpelTensorDesc* other) {
+    // In-place division: self = self / other * alpha
+    
+    if (!self || !other) {
+      ndcDebug("cmmdc_hw_div_: nullptr input detected (self=%p, other=%p)\n", self, other);
+      return SPEL_STATUS_FAILURE;
+    }
+    
+    ndcDebug("cmmdc_hw_div_: self_dtype=%d, other_dtype=%d\n",
+             self->dtype, other->dtype);
+    
+    // Check dtypes match
+    if (self->dtype != other->dtype) {
+      ndcDebug("cmmdc_hw_div_: dtype mismatch - self and other must have same dtype\n");
+      return SPEL_STATUS_FAILURE;
+    }
+    
+    // Check shapes are compatible (broadcasting not supported for now)
+    if (self->ndim != other->ndim) {
+      // Allow scalar broadcasting
+      int other_is_scalar = 1;
+      for (int i = 0; i < other->ndim; i++) {
+        if (other->shape[i] != 1) {
+          other_is_scalar = 0;
+          break;
+        }
+      }
+      if (!other_is_scalar) {
+        ndcDebug("cmmdc_hw_div_: shape mismatch - ndim differs and other is not scalar\n");
+        return SPEL_STATUS_FAILURE;
+      }
+    } else {
+      for (int i = 0; i < self->ndim; i++) {
+        if (self->shape[i] != other->shape[i]) {
+          // Check if other is scalar in this dimension
+          if (other->shape[i] != 1) {
+            ndcDebug("cmmdc_hw_div_: shape mismatch at dimension %d\n", i);
+            return SPEL_STATUS_FAILURE;
+          }
+        }
+      }
+    }
+    
+    // Dispatch based on dtype
+    switch (self->dtype) {
+      case SPEL_DTYPE_FLOAT32:
+        // Check environment variable at runtime to enable/disable hardware div
+        if (getenv("ENABLE_CMMDC_HW_DIV_FP32") != nullptr) {
+          return cmmdc_hw_div_fp32(self, other, self, 1.0f);
+        } else {
+          return SPEL_STATUS_NOT_IMPLEMENTED;
+        }
+  
+      case SPEL_DTYPE_FLOAT16:
+        return SPEL_STATUS_NOT_IMPLEMENTED;
+        
+      case SPEL_DTYPE_BFLOAT16:
+        return SPEL_STATUS_NOT_IMPLEMENTED;
+  
+      case SPEL_DTYPE_FLOAT64:
+        // TODO: Add float64 support
+        return SPEL_STATUS_NOT_IMPLEMENTED;
+  
+      default:
+        // Other dtypes not supported for div
         return SPEL_STATUS_NOT_IMPLEMENTED;
     }
   }

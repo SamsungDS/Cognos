@@ -9,6 +9,7 @@ set(CMAKE_SYSTEM_PROCESSOR aarch64)
 set(KERNEL_SOURCES
     "gemm_fp32.c"
     "mul_fp32.c"
+    "div_fp32.c"
 )
 
 # Common compiler flags

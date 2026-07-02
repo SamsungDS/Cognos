@@ -32,6 +32,10 @@ extern SpelStatus cmmdc_hw_mul(
     const SpelTensorDesc* b,
     SpelTensorDesc* out);
 
+extern SpelStatus cmmdc_hw_div_(
+    SpelTensorDesc* self,
+    const SpelTensorDesc* other);
+
 // Current device index (thread_local for thread safety)
 static thread_local int NDC_CUR_DEVICE = -1;
 
@@ -498,18 +502,6 @@ static SpelStatus cmmdc_hw_cat(
   (void)num_inputs;
   (void)dim;
   (void)out;
-  return SPEL_STATUS_NOT_IMPLEMENTED;
-}
-
-static SpelStatus cmmdc_hw_div_(
-    SpelTensorDesc* self,
-    const SpelTensorDesc* other) {
-  if (!self || !other) {
-    ndcDebug("cmmdc_hw_div_: nullptr input detected (self=%p, other=%p)\n", self, other);
-    return SPEL_STATUS_FAILURE;
-  }
-  (void)self;
-  (void)other;
   return SPEL_STATUS_NOT_IMPLEMENTED;
 }
 

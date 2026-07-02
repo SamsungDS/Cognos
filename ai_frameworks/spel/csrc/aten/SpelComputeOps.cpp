@@ -397,6 +397,17 @@ at::Tensor& wrapper_cat_out(
   return out;
 }
 
+at::Tensor& wrapper_div_out(
+    const at::Tensor& self,
+    const at::Tensor& other,
+    at::Tensor& out) {
+  LOG(INFO)
+      << "[torch_spel] Calling SPEL div.out (reusing div_.Tensor for out variant)";
+  // First copy self to out, then do in-place div on out
+  at::native::spel::_copy_from(self, out, false);
+  return wrapper_div__tensor(out, other);
+}
+
 at::Tensor& wrapper_div__tensor(at::Tensor& self, const at::Tensor& other) {
   LOG(INFO) << "[torch_spel] Calling SPEL div_.Tensor";
   TORCH_CHECK(self.device().is_privateuseone(), "Expected spel device");
@@ -415,23 +426,33 @@ at::Tensor& wrapper_div__tensor(at::Tensor& self, const at::Tensor& other) {
     TORCH_CHECK(
         self.device() == other.device(),
         "Expected all tensors to be on the same device");
-    other_desc = at::spel::compute::to_spel_tensor_desc(other);
-    SpelStatus status = SPEL_STATUS_NOT_IMPLEMENTED;
-    if (backend->compute_ops.div_) {
-      RECORD_FUNCTION("spel::div_", {});
-      status = backend->compute_ops.div_(&self_desc, &other_desc);
-      LOG(INFO)
-          << "[torch_spel] Called div_.Tensor for SPEL device, return code: "
-          << status;
-    }
-    if (status == SPEL_STATUS_SUCCESS) {
-      return self;
-    } else if (status == SPEL_STATUS_NOT_IMPLEMENTED) {
-      LOG(INFO)
-          << "[torch_spel] div_ operation or tensor dtype is not supported for this spel backend, falling back to CPU";
-    } else {
-      TORCH_CHECK(false, "div_ failed for spel backend")
-    }
+  }
+
+  // Convert other tensor to match self dtype if needed
+  at::Tensor other_converted = other;
+  if (other.dtype() != self.dtype()) {
+    LOG(INFO) << "[torch_spel] Converting other tensor from " << other.dtype()
+              << " to " << self.dtype();
+    other_converted = other.to(self.dtype());
+  }
+
+  other_desc = at::spel::compute::to_spel_tensor_desc(other_converted);
+
+  SpelStatus status = SPEL_STATUS_NOT_IMPLEMENTED;
+  if (backend->compute_ops.div_) {
+    RECORD_FUNCTION("spel::div_", {});
+    status = backend->compute_ops.div_(&self_desc, &other_desc);
+    LOG(INFO)
+        << "[torch_spel] Called div_.Tensor for SPEL device, return code: "
+        << status;
+  }
+  if (status == SPEL_STATUS_SUCCESS) {
+    return self;
+  } else if (status == SPEL_STATUS_NOT_IMPLEMENTED) {
+    LOG(INFO)
+        << "[torch_spel] div_ operation or tensor dtype is not supported for this spel backend, falling back to CPU";
+  } else {
+    TORCH_CHECK(false, "div_ failed for spel backend")
   }
 
   LOG(INFO) << "[torch_spel] Using cpu fallback for div_.Tensor";
@@ -451,6 +472,7 @@ TORCH_LIBRARY_IMPL(aten, PrivateUse1, m) {
   m.impl("mul.out", &native::spel::wrapper_mul_out);
   m.impl("mean.out", &native::spel::wrapper_mean_out);
   m.impl("cat.out", &native::spel::wrapper_cat_out);
+  m.impl("div.out", &native::spel::wrapper_div_out);
   m.impl("div_.Tensor", &native::spel::wrapper_div__tensor);
 }
 
