@@ -55,4 +55,3 @@ set_target_properties(${LIBRARY_NAME} PROPERTIES
 
 # Add kernels subdirectory
 add_subdirectory(kernels)
-

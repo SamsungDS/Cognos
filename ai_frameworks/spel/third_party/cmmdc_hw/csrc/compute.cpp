@@ -11,19 +11,25 @@
  * ============================================================================
  */
 
-#include <ndc.h>
 #include <include/spel_backend_interface.h>
+#include <ndc.h>
+extern "C" {
 #include <log.h>
+}
 #include "kernels/include/gemm.h"
-#include "kernels/include/mul.h"
+#include "kernels/include/launch_record.h"
+#include "launch_record_resolve.h"
+#include "profiler.h"
 
+#include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
-#include <cmath>
-#include <stdexcept>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <stdexcept>
 
 // Temporary placeholders for some NDC APIs
 // Remove once we have real ndc context, module, and function calls implemented
@@ -36,6 +42,9 @@ extern NDCmodule g_module;
 #include <string>
 extern std::map<std::string, NDCfunction> g_kernel_functions;
 extern bool g_ndc_initialized;
+
+// Defined in cmmdc_hw_backend.cpp (not provided by the linked NDC library).
+extern int ndcGetCurrentDevice();
 
 // ============================================================================
 // Helper Functions
@@ -98,6 +107,224 @@ static const char* dtype_to_string(SpelDtype dtype) {
   }
 }
 
+// ============================================================================
+// Deferred device-timing ring (SpelProfilerOps implementation)
+//
+// One fixed-capacity ring per device. Each kernel launch (while profiling is
+// enabled) claims the next monotonic slot; the kernel process writes
+// t_start_ns/t_end_ns into that slot's CmmdcLaunchRecord over CXL/DAX. An event
+// is just the submission-counter value at record time (cheap, non-blocking).
+// elapsed() resolves a [start,end) event pair against the recorded timestamps:
+// start = t_start_ns of record(e_start.pos), end = t_end_ns of
+// record(e_end.pos-1).
+//
+// The ring is allocated per-session in prof_set_enabled(true) and freed in
+// (false). Resolution may block on a cache flush + readback.
+// ============================================================================
+
+namespace {
+
+constexpr int kMaxDevices = 8;
+constexpr uint64_t kRingCapacity = 4096;
+
+struct DeviceRing {
+  std::atomic<int> enabled{0};
+  CmmdcLaunchRecord* records = nullptr; // kRingCapacity slots in CXL memory
+  std::atomic<uint64_t> write_idx{0}; // monotonic submission counter
+  std::atomic<uint64_t> drops{0};
+  // ASYNC-READINESS: a per-device completion counter belongs here — the
+  // highest contiguous `pos` whose record->completed is observed, bumped by the
+  // stub's synchronize() drain. event_elapsed_ns would gate on `end_pos <
+  // completed` instead of `< write_idx`. Unneeded today: synchronous launch
+  // means a slot is fully written before write_idx passes it.
+};
+
+DeviceRing g_rings[kMaxDevices];
+
+// A profiler event marks a position in one device's submission order.
+struct HwEvent {
+  int device; // owning local device (-1 until recorded)
+  uint64_t pos; // submission-counter value captured at record time
+};
+
+bool valid_device(int d) {
+  return d >= 0 && d < kMaxDevices;
+}
+
+#ifndef NDEBUG
+// Host monotonic clock in ns — used only for the debug launch-overhead delta.
+int64_t cmmdc_hw_now_ns() {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<int64_t>(ts.tv_sec) * 1000000000LL +
+      static_cast<int64_t>(ts.tv_nsec);
+}
+#endif
+
+} // namespace
+
+// Claim the next ring slot for a launch on `device`. Returns the host pointer
+// to the slot (for ndcMemGetDevicePointer) and writes its monotonic position
+// to *out_pos. Returns nullptr when profiling is disabled for this device.
+// Internal to the backend (called from cmmdc_hw_mm_fp32).
+CmmdcLaunchRecord* cmmdc_hw_profiler_claim_slot(int device, uint64_t* out_pos) {
+  if (!valid_device(device)) {
+    return nullptr;
+  }
+  DeviceRing& ring = g_rings[device];
+  if (ring.enabled.load(std::memory_order_acquire) == 0 ||
+      ring.records == nullptr) {
+    return nullptr;
+  }
+  const uint64_t pos = ring.write_idx.fetch_add(1, std::memory_order_relaxed);
+  if (out_pos != nullptr) {
+    *out_pos = pos;
+  }
+  CmmdcLaunchRecord* slot = &ring.records[pos % kRingCapacity];
+  // Reset the slot so a stale `completed` from a prior wrap can't be misread.
+  slot->kernel_id = pos;
+  slot->completed = 0;
+  slot->t_start_ns = 0;
+  slot->t_end_ns = 0;
+  ndcMemFlushCpuCache(slot, sizeof(CmmdcLaunchRecord));
+  return slot;
+}
+
+extern "C" {
+
+int cmmdc_hw_prof_supported(int local_device) {
+  (void)local_device;
+  return 1;
+}
+
+void cmmdc_hw_prof_set_enabled(int local_device, int enabled) {
+  if (!valid_device(local_device)) {
+    return;
+  }
+  DeviceRing& ring = g_rings[local_device];
+  if (enabled) {
+    if (ring.records == nullptr) {
+      void* mem = nullptr;
+      if (NDC_SUCCESS ==
+          ndcMemAlloc(&mem, sizeof(CmmdcLaunchRecord) * kRingCapacity)) {
+        std::memset(mem, 0, sizeof(CmmdcLaunchRecord) * kRingCapacity);
+        ring.records = static_cast<CmmdcLaunchRecord*>(mem);
+      } else {
+        ndcDebug("cmmdc_hw profiler: failed to allocate ring\n");
+        return;
+      }
+    }
+    ring.write_idx.store(0, std::memory_order_relaxed);
+    ring.drops.store(0, std::memory_order_relaxed);
+    // Release store LAST: publishes `records` + the reset counters to the
+    // acquire-load in claim_slot, so no launch sees a half-initialized ring.
+    ring.enabled.store(1, std::memory_order_release);
+  } else {
+    ring.enabled.store(0, std::memory_order_release);
+    // ASYNC-READINESS (C3): freeing here is safe only because synchronous
+    // launch means every kernel has completed by session end. Async requires
+    // the stub's synchronize() drain to run for this device BEFORE the free,
+    // else an in-flight kernel writes a slot after unmap (use-after-free
+    // over CXL).
+    if (ring.records != nullptr) {
+      ndcMemFree(ring.records);
+      ring.records = nullptr;
+    }
+  }
+}
+
+// Events are created and destroyed during RECORD_FUNCTION
+// construction/destruction
+void* cmmdc_hw_event_create(int local_device) {
+  (void)local_device;
+  return new HwEvent{-1, 0};
+}
+
+void cmmdc_hw_event_destroy(void* ev) {
+  delete static_cast<HwEvent*>(ev);
+}
+
+void cmmdc_hw_event_record(void* ev, int local_device) {
+  // Cheap/non-blocking: just snapshot the current submission counter. The
+  // device timestamps for these launches are resolved later in elapsed().
+  if (ev == nullptr || !valid_device(local_device)) {
+    return;
+  }
+  auto* e = static_cast<HwEvent*>(ev);
+  e->device = local_device;
+  e->pos = g_rings[local_device].write_idx.load(std::memory_order_relaxed);
+}
+
+int64_t cmmdc_hw_event_elapsed_ns(const void* start, const void* end) {
+  if (start == nullptr || end == nullptr) {
+    return 0;
+  }
+  const auto* s = static_cast<const HwEvent*>(start);
+  const auto* e = static_cast<const HwEvent*>(end);
+
+  // Both events must be on the same valid device (contract guarantee).
+  if (s->device < 0 || s->device != e->device || !valid_device(s->device)) {
+    return 0;
+  }
+
+  DeviceRing& ring = g_rings[s->device];
+  if (ring.records == nullptr) {
+    return 0; // profiling was toggled off; nothing to resolve
+  }
+
+  const uint64_t latest = ring.write_idx.load(std::memory_order_relaxed);
+  uint64_t first_idx = 0;
+  uint64_t last_idx = 0;
+  // Pure index/overflow arithmetic lives in the hardware-free resolver so it
+  // can be unit-tested without the device. compute.cpp owns the side effects
+  // each status implies: drop-counter bump on overwrite, cache flush before
+  // reads.
+  const CmmdcResolveStatus status = cmmdc_hw_resolve_indices(
+      kRingCapacity, s->pos, e->pos, latest, &first_idx, &last_idx);
+  switch (status) {
+    case CMMDC_RESOLVE_HOST_ONLY:
+    case CMMDC_RESOLVE_PENDING:
+      return 0;
+    case CMMDC_RESOLVE_OVERWRITTEN:
+      // Span's oldest record was lapped — data gone. Count the drop and report
+      // an error rather than ever returning stale bytes.
+      ring.drops.fetch_add(1, std::memory_order_relaxed);
+      return -1;
+    case CMMDC_RESOLVE_OK:
+      break;
+  }
+
+  CmmdcLaunchRecord* first = &ring.records[first_idx];
+  CmmdcLaunchRecord* last = &ring.records[last_idx];
+  // Invalidate any stale host-cached copy before reading device-written data
+  // (visibility, not ordering). ndcMemFlushCpuCache is the host primitive
+  // (x86 CLFLUSH writes back + invalidates); the aarch64 `dc civac` in
+  // kernels/utils.c is device-side only. Harmless if DAX pages are uncached.
+  //
+  // ASYNC-READINESS: synchronous launch guarantees both records are done
+  // before write_idx passed them, so reading t_*_ns without checking
+  // `completed` is safe today. Async makes this the acquire side: per record,
+  // spin-with-backoff on an acquire-load of `completed` (paired with the
+  // kernel's release store) before flush+read. Driven from the stub's
+  // synchronize() drain — once per session, not per resolution.
+  ndcMemFlushCpuCache(first, sizeof(CmmdcLaunchRecord));
+  ndcMemFlushCpuCache(last, sizeof(CmmdcLaunchRecord));
+
+  const int64_t t0 = first->t_start_ns;
+  const int64_t t1 = last->t_end_ns;
+  const int64_t delta = t1 - t0;
+  return delta > 0 ? delta : 0;
+}
+
+uint64_t cmmdc_hw_profiler_drop_count(int local_device) {
+  if (!valid_device(local_device)) {
+    return 0;
+  }
+  return g_rings[local_device].drops.load(std::memory_order_relaxed);
+}
+
+} // extern "C"
+
 /**
  * @brief Matrix multiplication kernel: C = A @ B
  *
@@ -122,16 +349,24 @@ static SpelStatus cmmdc_hw_mm_fp32(
     SpelTensorDesc* out) {
   // Validate inputs - check for nullptr first before dereferencing
   if (!a || !b || !out) {
-    ndcDebug("cmmdc_hw_mm_fp32: nullptr input detected (a=%p, b=%p, out=%p)\n", a, b, out);
+    ndcDebug(
+        "cmmdc_hw_mm_fp32: nullptr input detected (a=%p, b=%p, out=%p)\n",
+        a,
+        b,
+        out);
     return SPEL_STATUS_FAILURE;
   }
-  
+
   // Check data pointers are not null
   if (!a->data || !b->data || !out->data) {
-    ndcDebug("cmmdc_hw_mm_fp32: nullptr data pointer detected (a->data=%p, b->data=%p, out->data=%p)\n", a->data, b->data, out->data);
+    ndcDebug(
+        "cmmdc_hw_mm_fp32: nullptr data pointer detected (a->data=%p, b->data=%p, out->data=%p)\n",
+        a->data,
+        b->data,
+        out->data);
     return SPEL_STATUS_FAILURE;
   }
-  
+
   // Extract dimensions
   // A: [M, K], B: [K, N], Out: [M, N]
   int64_t M = a->shape[0];
@@ -153,7 +388,7 @@ static SpelStatus cmmdc_hw_mm_fp32(
   // Allocate per-step buffers
   ndcDebug("Allocating per-step buffers\n");
   GEMMArgs* args = NULL;
-  
+
   NDCresult ret;
   ret = ndcMemAlloc((void**)&args, sizeof(GEMMArgs));
   if (ret != NDC_SUCCESS) {
@@ -166,7 +401,7 @@ static SpelStatus cmmdc_hw_mm_fp32(
   const float* a_f32 = (const float*)a->data;
   const float* b_f32 = (const float*)b->data;
   float* c_f32 = (float*)out->data;
-  
+
   // Get device pointers for data buffers
   ndcDebug("Getting device pointers for data buffers\n");
   ndcDebug("  a_f32=%p, b_f32=%p, c_f32=%p\n", a_f32, b_f32, c_f32);
@@ -198,6 +433,24 @@ static SpelStatus cmmdc_hw_mm_fp32(
   args->b_stride1 = b->strides ? (int32_t)b->strides[1] : 1;
   args->ldc = out->strides ? (int32_t)out->strides[0] : (int32_t)N;
 
+  // If profiling is active, claim a launch-record slot and hand its device
+  // pointer to the kernel so it stamps body-boundary timestamps there. When
+  // disabled, record_d stays 0 and the kernel skips timestamp capture.
+  args->record_d = 0;
+  CmmdcLaunchRecord* rec_h = nullptr;
+  {
+    uint64_t rec_pos = 0;
+    rec_h = cmmdc_hw_profiler_claim_slot(ndcGetCurrentDevice(), &rec_pos);
+    if (rec_h != nullptr) {
+      void* rec_d = nullptr;
+      if (NDC_SUCCESS == ndcMemGetDevicePointer(&rec_d, (void*)rec_h)) {
+        args->record_d = (uint64_t)rec_d;
+      } else {
+        rec_h = nullptr; // no device-side mapping => no record to read back
+      }
+    }
+  }
+
   // Get device pointer for args
   ndcDebug("Getting device pointer for args\n");
   GEMMArgs* args_d = nullptr;
@@ -213,16 +466,41 @@ static SpelStatus cmmdc_hw_mm_fp32(
     ndcDebug("NDC not initialized, cannot launch kernel\n");
     return SPEL_STATUS_FAILURE;
   }
-  
+
   ndcDebug("Launching with global function\n");
   // Look up the gemm_main function from the kernel map
   auto it = g_kernel_functions.find("gemm_main");
-  if (it != g_kernel_functions.end() && it->second != nullptr) {
-    ndcLaunchFunc(it->second, (void*)args_d);
-  } else {
-    ndcDebug("gemm_main function not found in kernel map, skipping kernel launch\n");
+  if (it == g_kernel_functions.end() || it->second == nullptr) {
+    ndcDebug(
+        "gemm_main function not found in kernel map, skipping kernel launch\n");
     return SPEL_STATUS_FAILURE;
   }
+#ifndef NDEBUG
+  // Launch-overhead delta (debug builds only): bracket the synchronous launch
+  // with a host clock, then subtract the device-written body span. The
+  // remainder is the host-side launch/marshal/teardown cost the device clock
+  // never sees — the headline payoff of deferred ring timing. Safe to read the
+  // record here because ndcLaunchFunc is synchronous: the kernel has finished
+  // writing t_start_ns/t_end_ns by the time it returns.
+  const int64_t host_launch_start_ns = cmmdc_hw_now_ns();
+  ndcLaunchFunc(it->second, (void*)args_d);
+  const int64_t host_launch_end_ns = cmmdc_hw_now_ns();
+  if (rec_h != nullptr) {
+    ndcMemFlushCpuCache(rec_h, sizeof(CmmdcLaunchRecord));
+    const int64_t host_span_ns = host_launch_end_ns - host_launch_start_ns;
+    const int64_t device_span_ns = rec_h->t_end_ns - rec_h->t_start_ns;
+    if (device_span_ns > 0) {
+      ndcDebug(
+          "cmmdc_hw mm: host launch span %ld ns, device body %ld ns, launch "
+          "overhead %ld ns\n",
+          (long)host_span_ns,
+          (long)device_span_ns,
+          (long)(host_span_ns - device_span_ns));
+    }
+  }
+#else
+  ndcLaunchFunc(it->second, (void*)args_d);
+#endif
 
   // Flush CPU cache for output buffer to ensure we read the latest data
   ndcMemFlushCpuCache(c_f32, c_bytes);
@@ -252,16 +530,23 @@ SpelStatus cmmdc_hw_mm(
   ndcDebug("Starting 2d matmul on cmmdc_hw\n");
   // Validate inputs - check for nullptr first before dereferencing
   if (!a || !b || !out) {
-    ndcDebug("cmmdc_hw_mm: nullptr input detected (a=%p, b=%p, out=%p)\n", a, b, out);
+    ndcDebug(
+        "cmmdc_hw_mm: nullptr input detected (a=%p, b=%p, out=%p)\n",
+        a,
+        b,
+        out);
     return SPEL_STATUS_FAILURE;
   }
-  
+
   // Check data pointers are not null
   if (!a->data || !b->data) {
-    ndcDebug("cmmdc_hw_mm: nullptr data pointer detected (a->data=%p, b->data=%p)\n", a->data, b->data);
+    ndcDebug(
+        "cmmdc_hw_mm: nullptr data pointer detected (a->data=%p, b->data=%p)\n",
+        a->data,
+        b->data);
     return SPEL_STATUS_FAILURE;
   }
-  
+
   ndcDebug(
       "a: shape=[%ld,%ld], strides=[%ld,%ld], data=%p, dtype=%s\n"
       "b: shape=[%ld,%ld], strides=[%ld,%ld], data=%p, dtype=%s\n"
@@ -307,7 +592,7 @@ SpelStatus cmmdc_hw_mm(
 
     case SPEL_DTYPE_FLOAT16:
       return SPEL_STATUS_NOT_IMPLEMENTED;
-      
+
     case SPEL_DTYPE_BFLOAT16:
       return SPEL_STATUS_NOT_IMPLEMENTED;
 

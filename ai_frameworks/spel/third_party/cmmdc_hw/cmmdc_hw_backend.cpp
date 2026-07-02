@@ -3,16 +3,20 @@
  * the SpelBackendDescriptor interface.
  */
 
-#include <ndc.h>
 #include <include/spel_backend_interface.h>
+extern "C" {
 #include <log.h>
+}
+#include <ndc.h>
+#include "csrc/profiler.h"
 
-#include <cstring>
-#include <thread>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <cstdlib>
+#include <cstring>
 #include <map>
 #include <string>
+#include <thread>
 
 /* Logging state - initialized from environment variable */
 int cmmdc_hw_verbose = -1;
@@ -44,7 +48,8 @@ static bool ends_with(const std::string& str, const std::string& suffix) {
   if (suffix.length() > str.length()) {
     return false;
   }
-  return str.compare(str.length() - suffix.length(), suffix.length(), suffix) == 0;
+  return str.compare(str.length() - suffix.length(), suffix.length(), suffix) ==
+      0;
 }
 
 /* Helper function to load all kernel binaries ending with _main */
@@ -65,7 +70,7 @@ static SpelStatus load_kernel_binaries(const char* kernels_dir) {
     }
 
     std::string filename(entry->d_name);
-    
+
     // Check if file ends with _main
     if (!ends_with(filename, "_main")) {
       continue;
@@ -73,7 +78,7 @@ static SpelStatus load_kernel_binaries(const char* kernels_dir) {
 
     // Construct full path
     std::string full_path = std::string(kernels_dir) + "/" + filename;
-    
+
     // Check if it's a regular file
     struct stat statbuf;
     if (stat(full_path.c_str(), &statbuf) != 0 || !S_ISREG(statbuf.st_mode)) {
@@ -117,25 +122,31 @@ static SpelStatus load_kernel_binaries(const char* kernels_dir) {
 
   closedir(dir);
   ndcDebug("Loaded %d kernel binaries\n", loaded_count);
-  
+
   return (loaded_count > 0) ? SPEL_STATUS_SUCCESS : SPEL_STATUS_FAILURE;
 }
 
 /* Initialization */
 static SpelStatus cmmdc_hw_init(void) {
+  // Default to ERROR-only; set CMMDC_HW_LOG_LEVEL=debug to restore verbose
+  // output.
+  const char* lvl = getenv("CMMDC_HW_LOG_LEVEL");
+  if (lvl == nullptr || std::string(lvl) != "debug") {
+    set_loglevel(LOG_LEVEL_ERROR);
+  }
   ndcDebug("cmmdc_hw_init\n");
   NDCresult err = ndcInitPlatform();
   if (err != NDC_SUCCESS) {
     return SPEL_STATUS_FAILURE;
   }
-  
+
   int dev_cnt = 0;
   err = ndcGetDeviceCount(&dev_cnt);
   if (err != NDC_SUCCESS) {
     return SPEL_STATUS_FAILURE;
   }
   ndcDebug("NDC device count: %d\n", dev_cnt);
-  
+
   // Try to get device info for all available devices
   for (int i = 0; i < dev_cnt; i++) {
     NDCdevice tmp_dev;
@@ -150,12 +161,12 @@ static SpelStatus cmmdc_hw_init(void) {
       }
     }
   }
-  
+
   err = ndcGetDevice(&g_dev, 0);
   if (err != NDC_SUCCESS) {
     return SPEL_STATUS_FAILURE;
   }
-  
+
   char dev_name[MAX_NAME_LEN];
   err = ndcGetDeviceName(g_dev, dev_name, MAX_NAME_LEN);
   if (err == NDC_SUCCESS) {
@@ -163,7 +174,7 @@ static SpelStatus cmmdc_hw_init(void) {
   } else {
     ndcDebug("Failed to get device name for device[0]\n");
   }
-  
+
   err = ndcCreateContext(&g_ctx, 0, g_dev);
   if (err != NDC_SUCCESS) {
     return SPEL_STATUS_FAILURE;
@@ -176,9 +187,10 @@ static SpelStatus cmmdc_hw_init(void) {
     ndcDebug("Failed to load any kernel binaries\n");
     g_ndc_initialized = false;
     NDC_CUR_DEVICE = 0;
-    return SPEL_STATUS_SUCCESS;  // Return success to allow backend to load, but mark as not initialized
+    return SPEL_STATUS_SUCCESS; // Return success to allow backend to load, but
+                                // mark as not initialized
   }
-  
+
   // Get memory info (from kernel_transfer.cpp)
   uint64_t total, free;
   err = ndcMemGetInfo(&total, &free);
@@ -187,7 +199,7 @@ static SpelStatus cmmdc_hw_init(void) {
   } else {
     ndcDebug("Failed to get memory info\n");
   }
-  
+
   // Mark as initialized if at least one function was loaded
   g_ndc_initialized = !g_kernel_functions.empty();
   if (!g_ndc_initialized) {
@@ -289,7 +301,10 @@ static SpelStatus cmmdc_hw_memcpy(
   }
   ndcDebug(
       "cmmdc_hw_memcpy: dst=%p, src=%p, nbytes=%zu, direction=%d\n",
-      dst, src, nbytes, direction);
+      dst,
+      src,
+      nbytes,
+      direction);
 
   // Use NDC memcpy APIs based on direction
   switch (direction) {
@@ -329,7 +344,7 @@ static SpelStatus cmmdc_hw_memset(void* ptr, float value, int64_t count) {
     return SPEL_STATUS_FAILURE;
   }
   ndcDebug("ptr=%p, value=%f, count=%ld\n", ptr, value, (long)count);
-  
+
   // Get device pointer from host pointer
   void* dptr = nullptr;
   NDCresult err = ndcMemGetDevicePointer(&dptr, ptr);
@@ -337,14 +352,14 @@ static SpelStatus cmmdc_hw_memset(void* ptr, float value, int64_t count) {
     ndcDebug("Failed to get device pointer for memset\n");
     return SPEL_STATUS_FAILURE;
   }
-  
+
   // Use NDC memset API to set float32 values
   unsigned int uint_val = *reinterpret_cast<const unsigned int*>(&value);
   ndcMemsetD32(dptr, uint_val, static_cast<size_t>(count));
-  
+
   // Flush CPU cache to ensure data is visible to device
   ndcMemFlushCpuCache(ptr, static_cast<size_t>(count) * sizeof(float));
-  
+
   return SPEL_STATUS_SUCCESS;
 }
 
@@ -354,7 +369,10 @@ static SpelStatus cmmdc_hw_fill(
     const void* scalar_value,
     SpelDtype dtype) {
   if (!ptr || !scalar_value) {
-    ndcDebug("cmmdc_hw_fill: nullptr detected (ptr=%p, scalar_value=%p)\n", ptr, scalar_value);
+    ndcDebug(
+        "cmmdc_hw_fill: nullptr detected (ptr=%p, scalar_value=%p)\n",
+        ptr,
+        scalar_value);
     return SPEL_STATUS_FAILURE;
   }
   ndcDebug("ptr=%p, num_elems=%zu, dtype=%d\n", ptr, num_elems, dtype);
@@ -369,7 +387,7 @@ static SpelStatus cmmdc_hw_fill(
         ndcDebug("Failed to get device pointer\n");
         return SPEL_STATUS_FAILURE;
       }
-      
+
       // Use NDC memset API to set float32 values
       const float* val = static_cast<const float*>(scalar_value);
       unsigned int uint_val = *reinterpret_cast<const unsigned int*>(val);
@@ -415,7 +433,11 @@ static SpelStatus cmmdc_hw_matmul(
     const SpelTensorDesc* b,
     SpelTensorDesc* out) {
   if (!a || !b || !out) {
-    ndcDebug("cmmdc_hw_matmul: nullptr input detected (a=%p, b=%p, out=%p)\n", a, b, out);
+    ndcDebug(
+        "cmmdc_hw_matmul: nullptr input detected (a=%p, b=%p, out=%p)\n",
+        a,
+        b,
+        out);
     return SPEL_STATUS_FAILURE;
   }
   (void)a;
@@ -446,7 +468,10 @@ static SpelStatus cmmdc_hw_mean(
     int keepdim,
     SpelTensorDesc* out) {
   if (!input || !out) {
-    ndcDebug("cmmdc_hw_mean: nullptr input detected (input=%p, out=%p)\n", input, out);
+    ndcDebug(
+        "cmmdc_hw_mean: nullptr input detected (input=%p, out=%p)\n",
+        input,
+        out);
     return SPEL_STATUS_FAILURE;
   }
   (void)input;
@@ -463,7 +488,10 @@ static SpelStatus cmmdc_hw_cat(
     int64_t dim,
     SpelTensorDesc* out) {
   if (!inputs || !out) {
-    ndcDebug("cmmdc_hw_cat: nullptr input detected (inputs=%p, out=%p)\n", inputs, out);
+    ndcDebug(
+        "cmmdc_hw_cat: nullptr input detected (inputs=%p, out=%p)\n",
+        inputs,
+        out);
     return SPEL_STATUS_FAILURE;
   }
   (void)inputs;
@@ -519,6 +547,16 @@ static SpelBackendDescriptor descriptor = {
             .mean = cmmdc_hw_mean,
             .cat = cmmdc_hw_cat,
             .div_ = cmmdc_hw_div_,
+        },
+
+    .profiler_ops =
+        {
+            .prof_supported = cmmdc_hw_prof_supported,
+            .prof_set_enabled = cmmdc_hw_prof_set_enabled,
+            .event_create = cmmdc_hw_event_create,
+            .event_destroy = cmmdc_hw_event_destroy,
+            .event_record = cmmdc_hw_event_record,
+            .event_elapsed_ns = cmmdc_hw_event_elapsed_ns,
         },
 };
 
