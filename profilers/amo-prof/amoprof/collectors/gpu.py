@@ -31,6 +31,45 @@ from ._sudo import _sudo_cmd, _sudo_check_output, _sudo_popen, _sudo_run  # noqa
 log = logging.getLogger("amoprof.collectors.gpu")
 
 
+def _amd_val(node, default: float = 0.0) -> float:
+    """amd-smi JSON values are {"value": x, "unit": u} or "N/A"."""
+    if isinstance(node, dict):
+        node = node.get("value")
+    try:
+        return float(node)
+    except (TypeError, ValueError):
+        return default
+
+
+def _amd_smi_query() -> list[dict]:
+    """One amd-smi sample per GPU, in the same keys the nvidia-smi path uses.
+
+    gpu_util is GFX activity and mem_util is UMC (memory controller) activity,
+    the closest equivalents of nvidia-smi utilization.gpu / utilization.memory.
+    """
+    out = subprocess.check_output(
+        ["amd-smi", "metric", "-u", "-m", "-p", "-t", "--json"],
+        stderr=subprocess.DEVNULL, text=True, timeout=10)
+    data = json.loads(out)
+    gpus = data.get("gpu_data", []) if isinstance(data, dict) else data
+    rows = []
+    for g in gpus or []:
+        usage = g.get("usage", {}) or {}
+        mem = g.get("mem_usage", {}) or {}
+        power = g.get("power", {}) or {}
+        temp = g.get("temperature", {}) or {}
+        rows.append({
+            "gpu_idx":   int(g.get("gpu", len(rows))),
+            "gpu_util":  _amd_val(usage.get("gfx_activity")),
+            "mem_util":  _amd_val(usage.get("umc_activity")),
+            "mem_used":  _amd_val(mem.get("used_vram")),
+            "mem_total": _amd_val(mem.get("total_vram")),
+            "power":     _amd_val(power.get("socket_power")),
+            "temp_c":    _amd_val(temp.get("edge")) or _amd_val(temp.get("hotspot")),
+        })
+    return rows
+
+
 @register_collector
 class GpuMonitor(BaseCollector):
     SPEC = CollectorSpec(
@@ -40,14 +79,14 @@ class GpuMonitor(BaseCollector):
         is_pid_scoped=False,
         optional=False,
         enable_flag='',
-        description='nvidia-smi/DCGM GPU utilization, HBM occupancy, temp',
+        description='nvidia-smi/DCGM or amd-smi GPU utilization, HBM occupancy, temp',
     )
     @classmethod
     def for_host(cls, args, ctx: dict):
         return cls(ctx.get('interval_s', 1.0))
 
     """
-    Polls nvidia-smi for per-GPU:
+    Polls nvidia-smi (or amd-smi on AMD Instinct hosts) for per-GPU:
       utilisation (%), HBM used/total (MB), power draw (W), temperature (°C)
     Aggregates to mean/peak across all GPUs.
     """
@@ -57,13 +96,22 @@ class GpuMonitor(BaseCollector):
         self.samples: list[dict] = []
         self._thread = None
         self._stop   = threading.Event()
+        self.backend = ""
 
     def _has_gpu(self) -> bool:
         try:
             subprocess.check_output(["nvidia-smi"], stderr=subprocess.DEVNULL)
+            self.backend = "nvidia-smi"
             return True
         except Exception:
-            return False
+            pass
+        try:
+            if _amd_smi_query():
+                self.backend = "amd-smi"
+                return True
+        except Exception:
+            pass
+        return False
 
     def _gpu_count(self) -> int:
         try:
@@ -79,8 +127,25 @@ class GpuMonitor(BaseCollector):
             return
         self._stop.clear()
         self.samples.clear()
-        self._thread = threading.Thread(target=self._poll, daemon=True)
+        target = self._poll_amd if self.backend == "amd-smi" else self._poll
+        self._thread = threading.Thread(target=target, daemon=True)
         self._thread.start()
+
+    def _poll_amd(self):
+        # amd-smi has no CSV loop mode comparable to nvidia-smi --loop-ms, so it
+        # is invoked once per interval (~0.2 s per call); each row carries its
+        # own timestamp so the call time does not skew the time axis.
+        while not self._stop.is_set():
+            t = time.time()
+            try:
+                rows = _amd_smi_query()
+            except Exception as e:
+                log.debug("amd-smi poll failed: %s", e)
+                rows = []
+            for r in rows:
+                r["ts"] = t
+                self.samples.append(r)
+            self._stop.wait(max(self.interval - (time.time() - t), 0.05))
 
     def _poll(self):
         cmd = [
@@ -144,6 +209,7 @@ class GpuMonitor(BaseCollector):
 
         return {
             "gpu_available":          True,
+            "gpu_backend":            self.backend,
             "gpu_count":              n_gpus,
             # Utilisation
             "gpu_util_mean":          m("gpu_util"),

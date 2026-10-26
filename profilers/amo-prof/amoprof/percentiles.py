@@ -77,7 +77,8 @@ HISTOGRAM_METRICS = [
 # identical regardless of backend.
 VLLM_HISTOGRAM_METRICS = [
     ("ttft",  "vllm:time_to_first_token_seconds",   1000.0, "ms", "TTFT"),
-    ("itl",   "vllm:time_per_output_token_seconds", 1000.0, "ms", "ITL"),
+    # vLLM >= 0.11 renamed time_per_output_token_seconds; try the new name first.
+    ("itl",   ("vllm:inter_token_latency_seconds", "vllm:time_per_output_token_seconds"), 1000.0, "ms", "ITL"),
     ("e2e",   "vllm:e2e_request_latency_seconds",   1000.0, "ms", "E2E"),
     ("prompt_tokens", "vllm:request_prompt_tokens",     1.0, "tok", "Prompt tokens"),
     ("output_tokens", "vllm:request_generation_tokens", 1.0, "tok", "Output tokens"),

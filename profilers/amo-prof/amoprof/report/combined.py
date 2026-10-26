@@ -12,6 +12,7 @@ from the raw run directory and is intentionally small, fast, and readable.
 """
 from __future__ import annotations
 
+import contextvars
 import csv
 import html as _html
 import json
@@ -3154,6 +3155,42 @@ def _amoprof_exec_svg_bucket_scatter(sg_path,
     )
 
 
+# Backing tiers the deployment being reported does not have: a subset of
+# {"L3", "L3.5"}, or None outside build_executive_summary_html.  Set there once
+# the L3 backend is resolved, and read by _amoprof_exec_svg_tier_occupancy.
+_EXEC_HIDDEN_TIERS: "contextvars.ContextVar[frozenset | None]" = contextvars.ContextVar(
+    "amoprof_exec_hidden_tiers", default=None)
+
+
+def _exec_hidden_tiers(has_l3: bool, has_l35: bool) -> frozenset:
+    """Tiers to leave out of the executive summary.  With no L3 backend there
+    is neither tier; with a local L3 only, the L3.5 (memory node) tier."""
+    if not has_l3:
+        return frozenset({"L3", "L3.5"})
+    if not has_l35:
+        return frozenset({"L3.5"})
+    return frozenset()
+
+
+def _exec_tier_label_hidden(label: str, hidden: "frozenset | None") -> bool:
+    """True when a tile / finding / card / series label names a hidden tier."""
+    if not hidden:
+        return False
+    s = str(label or "").lstrip()
+    if "L3.5" in hidden and s.startswith("L3.5"):
+        return True
+    return "L3" in hidden and re.match(r"L3(?![\d.])", s) is not None
+
+
+def _exec_tier_series_hidden(item: dict, hidden: frozenset) -> bool:
+    # Series keyed "L3.5" also carry the backing-tier device on a local-L3
+    # run, labelled "L3 local SSD …" through _TIER_NODE, so with L3 present a
+    # series is dropped only when its label names the memory node itself.
+    if "L3" in hidden and str(item.get("tier", "")) in ("L3", "L3.5"):
+        return True
+    return _exec_tier_label_hidden(item.get("label", ""), hidden)
+
+
 def _amoprof_exec_svg_tier_occupancy(series: list, width: int = 760,
                                      height: int = 320,
                                      window: "tuple | None" = None,
@@ -3183,6 +3220,14 @@ def _amoprof_exec_svg_tier_occupancy(series: list, width: int = 760,
                   if x.get("v") and any(q == q for q in x["v"])]
     else:
         series = [x for x in series if x.get("v") and any(q > 0 for q in x["v"])]
+    # Series for a backing tier this deployment does not have (see
+    # _exec_tier_series_hidden) are dropped here, at the one renderer every
+    # tiered chart goes through; a chart left with nothing is not drawn.
+    _hidden = _EXEC_HIDDEN_TIERS.get()
+    if _hidden is not None:
+        series = [x for x in series if not _exec_tier_series_hidden(x, _hidden)]
+        if "L3.5" in _hidden:
+            title = title.replace(" (L2 + L3.5)", " (L2)")
     if not series:
         return ""
     L, R, T, B = 62, 200, 34, 44
@@ -3858,8 +3903,10 @@ def _src_block_from_series(series, note: str = "") -> str:
     would be worse than omitting it.  Returns "" when none carry provenance,
     so the chart renders exactly as before.
     """
+    _hidden = _EXEC_HIDDEN_TIERS.get()
     _rows = [(_s.get("label") or _s.get("tier") or "", ) + tuple(_s["src"])
-             for _s in (series or []) if _s.get("src")]
+             for _s in (series or []) if _s.get("src")
+             and not (_hidden and _exec_tier_series_hidden(_s, _hidden))]
     if not _rows:
         return ""
     return _amoprof_src_block(_rows, note=note)
@@ -4197,7 +4244,18 @@ def _kv_token_delta(raw_dir, candidates) -> "float | None":
     _t = _k_counter_total([_r[1]])
     return float(_t["total"]) if _t["present"] else 0.0
 
-def build_executive_summary_html(raw_dir: Path, run_label: str = "",
+
+def build_executive_summary_html(*args, **kwargs) -> str:
+    # The hidden-tier context set while the summary is built must not leak
+    # into charts rendered afterwards in the same thread.
+    _token = _EXEC_HIDDEN_TIERS.set(None)
+    try:
+        return _build_executive_summary_html(*args, **kwargs)
+    finally:
+        _EXEC_HIDDEN_TIERS.reset(_token)
+
+
+def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
                                   interactive_figures: "dict | None" = None,
                                   static_kpi_overrides: "dict | None" = None,
                                   net_iface: str = "") -> str:
@@ -4730,6 +4788,15 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
     # exporter answered; only the backend class says the tier is in use.
     has_l35 = bool(has_l3) and str(l3_backend_class).lower() in (
         "remote_mooncake", "remote_storage")
+    # Charts, tiles, findings and cards for a tier the deployment does not
+    # have are left out of the summary rather than rendered empty or, worse,
+    # filled from an unrelated device (the GPU host's own NVMe stands in for
+    # the memory node's disk when no L3.5 storage file exists).
+    _hidden_tiers = _exec_hidden_tiers(has_l3, has_l35)
+    _EXEC_HIDDEN_TIERS.set(_hidden_tiers)
+
+    def _tier_hidden(label: str) -> bool:
+        return _exec_tier_label_hidden(label, _hidden_tiers)
     ctx_len   = _pick(setup, ["Context length","context_length","max_model_len","ctx_len","max_seq_len","context"], "?")
     # No default: "1" was printed as the run's page size whenever setup and
     # launch command were both silent, which is a claim, not an unknown.
@@ -5829,6 +5896,8 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                  Recommended for every finding so non-technical readers can
                  skim the findings list without an engineering glossary.
         """
+        if _tier_hidden(tag):
+            return ""
         plain_html = (
             f'<div class="fi-plain" style="margin:4px 0 6px;color:#f1f5f9;'
             f'font-size:13.5px;line-height:1.5">{plain}</div>' if plain else ""
@@ -7313,7 +7382,7 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         if dram_util_pct < 30:
             findings_items.append(finding(
                 "L2 DRAM",
-                f'CPU PMU reports {dram_total_bw:.1f} GB/s mean DRAM BW '                f'({dram_util_pct:.1f}% of {dram_peak_cap:.0f} GB/s peak) — '                f'<strong>not the bottleneck</strong>. Ample DRAM headroom exists '                f'to expand the L2 KV tier and absorb more L3 (local storage) traffic.',
+                f'CPU PMU reports {dram_total_bw:.1f} GB/s mean DRAM BW '                f'({dram_util_pct:.1f}% of {dram_peak_cap:.0f} GB/s peak) — '                f'<strong>not the bottleneck</strong>. Ample DRAM headroom exists '                f'to expand the L2 KV tier' + (' and absorb more L3 (local storage) traffic.' if has_l3 else '.'),
                 plain=(f"System RAM bandwidth is at {dram_util_pct:.0f}% of its capability — "
                        f"plenty of room to spare. Recommended: enlarge the in-RAM portion of "
                        f"the cache to reduce L3 (local storage) traffic.")))
@@ -8554,6 +8623,8 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         }
 
         def _layer_badge(layers: str) -> str:
+            layers = " · ".join(
+                _p for _p in str(layers or "").split(" · ") if not _tier_hidden(_p))
             if not layers:
                 return ""
             return ('<span style="display:inline-block;margin-left:8px;padding:1px 7px;'
@@ -8574,6 +8645,11 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
             # the distribution card is open by default; the rest expand on
             # demand.  It also means each card's <summary> is picked up by the
             # tab section dropdown, which already collects `details > summary`.
+            # Prefetch (L3→L2) and backup (L2→L3) are movement to and from the
+            # backing tier, so their cards go with it.
+            if _tier_hidden(title) or ("L3" in _hidden_tiers and re.match(
+                    r"(Prefetch|Backup)\s*→", str(title))):
+                return ""
             return (
                 f'<details class="corr-card"{" open" if expanded else ""} '
                 'data-amoprof-section="1" '
@@ -10264,6 +10340,10 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                       else "the memory node")
 
         def _l35_chart(_specs, _title, _sub, _yaxis, _unit):
+            # The backing tier's device.  With no L3 backend these columns are
+            # the GPU host's own disk standing in, not a KV tier.
+            if "L3" in _hidden_tiers:
+                return ""
             _ser = []
             for _lbl, _k, _col in _specs:
                 _v = _l35s.get(_k) or []
@@ -10592,9 +10672,9 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
             title="Memory hierarchy capacity used",
             subtitle="absolute GB resident on a log axis \u00b7 counts everything "
                      "in the tier, not only KV \u00b7 dashed line = known capacity "
-                     "\u00b7 L1 from nvidia-smi memory.used, L2 from /proc/meminfo, "
-                     f"{_TIER} from the store\u2019s own byte counters"
-                     + _l3_cap_missing,
+                     "\u00b7 L1 from nvidia-smi memory.used, L2 from /proc/meminfo"
+                     + (f", {_TIER} from the store\u2019s own byte counters"
+                        + _l3_cap_missing if has_l3 else ""),
             yaxis="GB used (log)", unit_label="GB") + _src_block_from_series(
                 _mc_cap_pct, note="Absolute bytes resident per tier, straight from each tier\u2019s own accounting \u2014 no KV bytes/token conversion, so this chart is unaffected by that estimate. A series marked FLAT is a single scalar held constant across the window, not a measured shape.") if _mc_cap_pct else ""
 
@@ -10941,15 +11021,21 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
             # UP (prefetch, load-back).  Read against one shared tok/s axis a
             # cool line that never lifts off zero beside a warm line that does
             # is the whole finding, and needs no legend-reading to see.
+            # Evict and load-back move KV between L1 and L2; backup and
+            # prefetch between L2 and the backing tier, so they are left out
+            # when there is none.
             _mv_specs = [
-                ("evict  L1\u2192L2",      ["evicted_tokens_total"],    "#f59e0b"),
-                (f"backup L2\u2192{_TIER}",    ["backuped_tokens_total"],   "#ef4444"),
-                (f"prefetch {_TIER}\u2192L2",  ["prefetched_tokens_total"], "#22c55e"),
-                ("load-back L2\u2192L1",   ["load_back_tokens_total"],  "#38bdf8"),
+                ("evict  L1\u2192L2",      ["evicted_tokens_total"],    "#f59e0b", "L2"),
+                (f"backup L2\u2192{_TIER}",    ["backuped_tokens_total"],   "#ef4444", _TIER),
+                (f"prefetch {_TIER}\u2192L2",  ["prefetched_tokens_total"], "#22c55e", _TIER),
+                ("load-back L2\u2192L1",   ["load_back_tokens_total"],  "#38bdf8", "L2"),
             ]
+            _mv_l3 = "L3" not in _hidden_tiers
+            if not _mv_l3:
+                _mv_specs = [_s for _s in _mv_specs if _s[3] == "L2"]
             _mv_ser, _mv_tot, _mv_absent = [], {}, []
             _mv_rules: list = []
-            for _lbl, _cands, _col in _mv_specs:
+            for _lbl, _cands, _col, _mv_tier in _mv_specs:
                 _mv_meta: dict = {}
                 _cs = _kv_counter_series(raw_dir, _cands, meta=_mv_meta)
                 _mv_rules.extend(_mv_meta.get("rules") or [])
@@ -10966,7 +11052,7 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                 # different fixes; truly absent counters are named in the
                 # subtitle instead.
                 if _rv and any(x == x for x in _rv):
-                    _mv_ser.append({"tier": "L3.5", "label": _lbl, "t": _rt,
+                    _mv_ser.append({"tier": _mv_tier, "label": _lbl, "t": _rt,
                                     "v": _rv, "cap": 0, "color": _col})
             if _mv_ser:
                 _down = sum(v for k, v in _mv_tot.items()
@@ -10995,11 +11081,12 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                                 + ", ".join(_mv_absent))
                 _l35_int_svg += _amoprof_exec_svg_tier_occupancy(
                     _mv_ser, window=_occ_win, wall_start=_occ_wall, mode="abs",
-                    title="KV movement over the run \u2014 evict, backup, "
-                          "prefetch, load-back",
+                    title=("KV movement over the run \u2014 evict, backup, "
+                           "prefetch, load-back" if _mv_l3 else
+                           "KV movement over the run \u2014 evict, load-back"),
                     subtitle=_mv_sub, yaxis="tok/s", unit_label="tok/s",
                     keep_zero_series=True)
-                _l35_int_svg += _amoprof_src_block([
+                _mv_src = [
                     ("evict L1&rarr;L2", "sglang_timeseries.csv",
                      "sglang_evicted_tokens_total", "\u0394counter \u0394t, summed over tp_rank"),
                     (f"backup L2&rarr;{_TIER}", "sglang_timeseries.csv",
@@ -11008,7 +11095,12 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                      "sglang_prefetched_tokens_total", "\u0394counter \u0394t, summed over tp_rank"),
                     ("load-back L2&rarr;L1", "sglang_timeseries.csv",
                      "sglang_load_back_tokens_total", "\u0394counter \u0394t, summed over tp_rank"),
-                ], "All four are ENGINE-side counters from the inference server (--prom-instance). They say what the engine asked for, not what any device did.")
+                ]
+                if not _mv_l3:
+                    _mv_src = [_mv_src[0], _mv_src[3]]
+                _l35_int_svg += _amoprof_src_block(
+                    _mv_src,
+                    f"All {'four' if _mv_l3 else 'two'} are ENGINE-side counters from the inference server (--prom-instance). They say what the engine asked for, not what any device did.")
 
             # 1. Eviction, as the store reports it.
             _ev_all, _ev_mem = _dlt("l35_evicted_b"), _dlt("l35_evicted_mem_b")
@@ -11304,7 +11396,9 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                 _d = _kv_token_delta(raw_dir, [_k])
                 if _d is not None:
                     _ops[_lbl], _opc[_lbl] = _d, _col
-            if _ops:
+            # Reads and writes here are prefetch and backup, i.e. traffic to
+            # the backing tier; with none the comparison has no subject.
+            if _ops and "L3" not in _hidden_tiers:
                 _wr = _ops.get("backup ops (write)") or 0.0
                 _rd = _ops.get("prefetch ops (read)")
                 _o_sub = "operations over the window, from the histogram counts"
@@ -12568,6 +12662,9 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         # every other tier and asserts something false, so drop it and say so
         # rather than rendering 72,057,593,856 GB/s.
         _BW_SANE_MAX_GBS = 100_000.0        # 100 TB/s: far above any real host
+        # Both bandwidth cards read _bw directly, so the tier filter is applied
+        # to the list itself, not only at the renderer.
+        _bw = [_x for _x in _bw if not _exec_tier_series_hidden(_x, _hidden_tiers)]
         _bw_dropped = []
         _bw_abs = []
         for _x in _bw:
@@ -14461,6 +14558,9 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
 
     # Drop tiles for a tier this deployment does not use, before grouping, so
     # the group is built from what will actually be shown.
+    if not has_l3:
+        # No backing tier at all: every "L3 …" and "L3.5 …" tile goes.
+        kpi_html = _amoprof_drop_tier_tiles(kpi_html, "L3")
     if not has_l35:
         kpi_html = _amoprof_drop_tier_tiles(kpi_html, "L3.5")
     else:
@@ -15027,9 +15127,9 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
   <ul style="margin:0;padding-left:22px;color:#e2e8f0;line-height:1.85;font-size:13px">
     <li>🎯 <strong>Cache-hit methodology</strong> — primary/prefill-token/cached-prompt/time-weighted/request-weighted formulas.</li>
     <li>📐 <strong>Executive KPI formulas &amp; metric sources</strong> — full Prometheus/counter derivations.</li>
-    <li>✅ <strong>L3 capacity vs I/O reconciliation</strong> — df-snapshot vs Δcounter semantics.</li>
-    <li>🧠 <strong>Memory hierarchy narrative</strong> — A4 HBM · A3 DRAM · A1 SSD device implications.</li>
-    <li>💾 <strong>KV$ L3 I/O requirement foundation</strong> — reconciled logical vs physical directionality.</li>
+    {'<li>✅ <strong>L3 capacity vs I/O reconciliation</strong> — df-snapshot vs Δcounter semantics.</li>' if has_l3 else ''}
+    <li>🧠 <strong>Memory hierarchy narrative</strong> — A4 HBM · A3 DRAM{' · A1 SSD' if has_l3 else ''} device implications.</li>
+    {'<li>💾 <strong>KV$ L3 I/O requirement foundation</strong> — reconciled logical vs physical directionality.</li>' if has_l3 else ''}
     <li>📊 <strong>All 30+ layered charts</strong> — same chart functions as the Layered tab.</li>
   </ul>
 </div>

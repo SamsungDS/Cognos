@@ -646,6 +646,49 @@ sudo amoprof collect \
   --combined-report
 ```
 
+### 2a. Collect metrics from a local vLLM run
+
+`--sglang-host` / `--sglang-port` point at any inference server's `/metrics`;
+a vLLM server is detected from its `vllm:*` metric names. Pass `--model-path`
+so KV offload traffic, reported by vLLM in bytes, can be converted to tokens:
+
+```bash
+amoprof collect \
+  --output-dir ./amoprof_results/vllm_run \
+  --label vllm_prefix_reuse \
+  --sglang-host 127.0.0.1 \
+  --sglang-port 8000 \
+  --model Qwen/Qwen2.5-7B-Instruct \
+  --model-path /path/to/Qwen2.5-7B-Instruct/config.json \
+  --enable-dram \
+  --stop-file /tmp/bench_done.sentinel \
+  --no-sudo
+# ... run `vllm bench serve --save-result ...`, then: touch /tmp/bench_done.sentinel
+amoprof analyze --run-dir ./amoprof_results/vllm_run \
+  --bench-summary ./vllm_bench.json --model-path /path/to/config.json --combined-report
+```
+
+- vLLM metrics are translated at scrape time into the canonical schema the
+  reports read (`server_metrics.translate_vllm_scrape`): HBM and CPU-offload
+  prefix hits become `cached_tokens_total[source=device|host]`, and native CPU
+  offload traffic (`kv_offload_*_bytes`) becomes L1→L2 evict / L2→L1 load-back
+  tokens. `raw/vllm_timeseries.csv` and `raw/vllm_summary.json` are written
+  beside the `sglang_*` files.
+- vLLM exports no CPU-tier occupancy. For `--kv-offloading-backend native`
+  the L2 residency is estimated as min(bytes stored, `kv_offloading_size`).
+- Server configuration comes from `vllm:cache_config_info`, `/v1/models` and
+  the server's launch command (read from `/proc` when the server is local, also
+  inside a container). TP/DP not set at launch are recorded as 1, with the
+  source shown in the setup panel.
+- Reports of a vLLM run name vLLM metrics, flags and files instead of the
+  SGLang ones (`report/engine_labels.py`).
+- On AMD Instinct GPUs the GPU collector, pre-flight check and GPU inventory
+  use `amd-smi` when `nvidia-smi` is unavailable.
+
+Charts, tiles, findings and sections for an L3 or L3.5 tier are left out of
+the reports when that tier is not configured (resolved by `report/l3_backend.py`),
+for SGLang and vLLM runs alike.
+
 ### 3. Analyze a collected run
 
 ```bash
