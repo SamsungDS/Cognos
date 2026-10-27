@@ -1,0 +1,16 @@
+---
+gf_nvme_disks:
+  - dev: "/dev/nvme2n1"
+    mount_point: "/mnt/gemfire1"
+  - dev: "/dev/nvme3n1"
+    mount_point: "/mnt/gemfire2"
+
+gf_nic_interfaces:
+  - interface: "ens514f0np0"
+    ip: "1.2.3.40"
+  - interface: "ens514f1np1"
+    ip: "1.2.3.44"
+  - interface: "ens1282f0np0"
+    ip: "1.2.3.48"
+  - interface: "ens1282f1np1"
+    ip: "1.2.3.52"
