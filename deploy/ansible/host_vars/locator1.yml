@@ -1,0 +1,10 @@
+---
+gf_nic_interfaces:
+  - interface: "enp23s0f0np0"
+    ip: "1.2.3.41"
+  - interface: "enp23s0f1np1"
+    ip: "1.2.3.45"
+  - interface: "enp202s0f0np0"
+    ip: "1.2.3.49"
+  - interface: "enp202s0f1np1"
+    ip: "1.2.3.53"
