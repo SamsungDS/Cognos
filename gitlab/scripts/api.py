@@ -316,21 +316,21 @@ def publish_release(args):
         "tag_name": tag, "name": f"Cognos {version}",
         "description": f"Cognos {version}: packages for ubuntu24 and ol10. `cognos-{version}-<os>.zip` holds all of "
                        f"one OS's packages (ol10 with cognos-grpc) and `set.json`, which lists every file with its "
-                       f"sha256. Or deploy with `deploy/scripts/fetch-packages.py --os <os> --release {tag}`.",
+                       f"sha256. Or deploy with `deploy/ansible/scripts/fetch-packages.py --os <os> --release {tag}`.",
         "assets": {"links": links}}, job_token=True)
     print(f"Created release {tag}")
 
 
-# sync: monorepo folder -> component repository (on this GitLab). deploy/ is owned by this repository; cama is a
+# sync: monorepo folder -> component repository (on this GitLab). deploy/ansible/ is owned by this repository; cama is a
 # submodule.
 COMPONENT_REPOS = {
-    "core": ("components/core", "org/core"),
-    "mgmt-fw": ("components/mgmt-fw", "org/mgmt-fw"),
-    "cxl": ("components/cxl", "org/cxl"),
-    "slat": ("components/slat", "org/slat"),
-    "ras": ("components/ras", "org/ras"),
-    "me": ("components/me", "org/svk-me"),
-    "node": ("components/node", "org/svk-node"),
+    "core": ("features/core", "org/core"),
+    "mgmt-fw": ("features/mgmt-fw", "org/mgmt-fw"),
+    "cxl": ("features/cxl", "org/cxl"),
+    "slat": ("features/slat", "org/slat"),
+    "ras": ("features/ras", "org/ras"),
+    "me": ("features/me", "org/svk-me"),
+    "node": ("features/node", "org/svk-node"),
     "sapp": ("apps/sapp", "org/sapp"),
     "amo-prof": ("profilers/amo-prof", "org/amo_prof"),
 }
