@@ -1,7 +1,7 @@
 """Stub Prometheus mimicking a two-node L3.5 topology.
 
-  testhost303.domain.com:9101   amoprof service  -> amoprof_* only, NO node_disk_*
-  testhost303.domain.com:9100   node_exporter    -> node_disk_* for two names:
+  testhost303.example.com:9101   amoprof service  -> amoprof_* only, NO node_disk_*
+  testhost303.example.com:9100   node_exporter    -> node_disk_* for two names:
         nvme2n1     field 11 = 0      (namespace head)
         nvme2c2n1   field 11 = live   (controller path)
 """
@@ -9,7 +9,7 @@ import json, re, threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs
 
-HOST = "testhost303.domain.com"
+HOST = "testhost303.example.com"
 AMO, NODE = f"{HOST}:9101", f"{HOST}:9100"
 
 # metric -> list of (labels, value_fn)

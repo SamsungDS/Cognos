@@ -3405,11 +3405,11 @@ check("so does the pre-existing hostname selector",
 check("no backslash-escaped dot is built into any selector",
       'replace(".", "\\\\.")' in _amo_p, False)
 import re as _re_q
-_hr_p = "testhost303.domain.com".replace(".", "[.]")
+_hr_p = "testhost303.example.com".replace(".", "[.]")
 check("the character class still matches the host",
-      bool(_re_q.fullmatch(_hr_p + ":[0-9]+", "testhost303.domain.com:9100")), True)
+      bool(_re_q.fullmatch(_hr_p + ":[0-9]+", "testhost303.example.com:9100")), True)
 check("and still excludes another host",
-      bool(_re_q.fullmatch(_hr_p + ":[0-9]+", "other-host.domain.com:9100")), False)
+      bool(_re_q.fullmatch(_hr_p + ":[0-9]+", "other-host.example.com:9100")), False)
 check("and does not let the dot match any character",
       bool(_re_q.fullmatch(_hr_p + ":[0-9]+", "testhost303xdomainxcom:9100")), False)
 

@@ -1,8 +1,8 @@
 deployment pipeline:
   stage: deploy
   environment:
-    name: testhost802
-    url: http://$VM_NAME.domain.com:$UI_PORT
+    name: cognos-dev
+    url: http://$VM_NAME.$TEST_DOMAIN:$UI_PORT
   trigger:
     include:
       - local: .config/ci/gitlab/deploy-targets.yml

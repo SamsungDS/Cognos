@@ -543,8 +543,8 @@ tools. The package is installed editable (`pip install -e`), so it runs from
 the tree:
 
 ```bash
-git clone git@gitlab.domain.com:org/amo_prof.git   # or unzip a release
-cd amo_prof
+git clone https://github.com/SamsungDS/Cognos.git   # or unzip a release
+cd Cognos/profilers/amo-prof
 ./install.sh
 source ~/amoprof_venv/bin/activate
 amoprof --version
@@ -666,7 +666,7 @@ amoprof analyze \
   --start 2026-06-17T23:15:54Z \
   --end   2026-06-17T23:25:54Z \
   --prom-step 15 \
-  --prom-instance testhost201.domain.com:30000 \
+  --prom-instance testhost201.example.com:30000 \
   --prefer local \
   --setup-details setup_details_sample.json \
   --combined-report
@@ -680,7 +680,7 @@ amoprof analyze \
   --start 2026-06-17T23:15:54Z \
   --end   2026-06-17T23:25:54Z \
   --prom-step 15 \
-  --prom-instance testhost201.domain.com:30000 \
+  --prom-instance testhost201.example.com:30000 \
   --nvme-device nvme2n1 \
   --output-dir ./prom_reports \
   --setup-details setup_details_sample.json \
@@ -2893,8 +2893,8 @@ none of its series. amoprof tries the instance as given first, then the same
 host on any port, and prints which one answered:
 
 ```
-L3.5 node_exporter selector (as given): {instance="testhost303.domain.com:9101"}
-L3.5 node_exporter selector (any exporter port on testhost303.domain.com):
+L3.5 node_exporter selector (as given): {instance="testhost303.example.com:9101"}
+L3.5 node_exporter selector (any exporter port on testhost303.example.com):
     {instance=~"testhost303[.]domain[.]com:[0-9]+"}
 ```
 

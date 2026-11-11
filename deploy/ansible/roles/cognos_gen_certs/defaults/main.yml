@@ -18,7 +18,7 @@ cognos_gen_certs_org: "Samsung"
 cognos_gen_certs_org_unit: "internal"
 
 # Email address for the organization
-cognos_gen_certs_email: "maintainer@domain.com"
+cognos_gen_certs_email: "admin@example.com"
 
 # Certificate validity in days
 cognos_gen_certs_days: 365
