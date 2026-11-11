@@ -545,6 +545,12 @@ try:
         {"num_hidden_layers": 60, "num_key_value_heads": 16, "head_dim": 256,
          "torch_dtype": "bfloat16"}))
     (_dA / "sglang_summary.json").write_text(_jA.dumps({"max_total_num_tokens": 196153}))
+    # Store data alone does not make L3.5 part of the deployment: undeclared,
+    # the store charts stay out of the summary.
+    _u0 = _hA.unescape(_CA.build_executive_summary_html(_dA))
+    check("undeclared L3.5: store charts are not drawn",
+          "L3.5 eviction over the run" in _u0, False)
+    (_dA / "setup_details.json").write_text(_jA.dumps({"KV cache tier": "L3.5", "L3 storage type": "remote", "hicache_storage_backend": "mooncake"}))
     _uA = _hA.unescape(_CA.build_executive_summary_html(_dA))
     check("eviction chart renders", "L3.5 eviction over the run" in _uA, True)
     check("get outcome chart renders", "L3.5 get outcome over the run" in _uA, True)
@@ -1670,6 +1676,8 @@ with (_pd_c / "l35_store_capacity.csv").open("w", newline="") as _f:
         _k = _i / 39.0
         _wc.writerow([_i * 51, int(_MEM_CAP * 0.968 * _k), int(_MEM_CAP),
                       int(_FILE_CAP * 0.464 * _k), int(_FILE_CAP)])
+# The residency chart plots L3.5 only for a run that declares the tier.
+(_pd_c / "setup_details.json").write_text(_js.dumps({"KV cache tier": "L3.5", "L3 storage type": "remote", "hicache_storage_backend": "mooncake"}))
 _h_c = _bx(_pd_c, run_label="tiers")
 _i_c = _h_c.find("KV tokens resident per cache tier")
 _sv_c = _re_c.search(r"<svg.*?</svg>", _h_c[max(0, _i_c - 3000):_i_c + 60000],
@@ -4187,7 +4195,7 @@ _rz = _sp_o.run([sys.executable,
                  str(_repo_o / "scripts" / "check_unbound_locals.py")],
                 capture_output=True, text=True, cwd=str(_repo_o))
 check("a bare run now inspects the package and passes", _rz.returncode, 0)
-check("having actually read files", "0 file(s) scanned" in _rz.stdout, False)
+check("having actually read files", "(0 file(s) scanned" in _rz.stdout, False)
 check("and running the shadowed-import scan too",
       "shadowed-import" in _rz.stdout, True)
 
@@ -4532,7 +4540,7 @@ _rf = _sp_o.run([sys.executable, str(_chk_f)], capture_output=True, text=True,
 check("the package has no unguarded package-absolute import", _rf.returncode,
       0)
 check("and it scanned the package rather than nothing",
-      "0 file(s) scanned" in _rf.stdout, False)
+      "(0 file(s) scanned" in _rf.stdout, False)
 _amo_f = (_repo_o / "amoprof/report/amoprof.py").read_text()
 for _sym_f in ("resolve_latency_percentile as _k_resolve_pct",
                "vet_device_bw_peak as _k_vet_bw",

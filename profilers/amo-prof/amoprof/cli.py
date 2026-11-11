@@ -5721,7 +5721,6 @@ def _aggregate(args) -> int:
                     log.info("Enhanced report (%s theme): %s", _theme, report_path)
                 except Exception as e:
                     log.warning("report enhancer failed: %s", e)
-            _relabel_report_for_engine(report_path, raw_dir)
             _static_path = report_path
         else:
             log.warning("amoprof report generation returned %s", rc)
@@ -5736,7 +5735,6 @@ def _aggregate(args) -> int:
                                     window_start=_report_win[0], window_end=_report_win[1])
             _build_interactive(raw_dir, int_path, run_label=run_dir.name)
             log.info("Wrote interactive report: %s", int_path)
-            _relabel_report_for_engine(int_path, raw_dir)
             _interactive_path = int_path
         except Exception as e:
             log.warning("interactive report failed: %s", e)
@@ -5757,7 +5755,6 @@ def _aggregate(args) -> int:
                 net_iface=getattr(args, "net_iface", "") or "",
             )
             log.info("Wrote combined report: %s", combined_path)
-            _relabel_report_for_engine(combined_path, raw_dir)
         except Exception as e:
             log.warning("combined report failed: %s", e)
     elif _combined:

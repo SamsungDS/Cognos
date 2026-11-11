@@ -5896,7 +5896,9 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
                  Recommended for every finding so non-technical readers can
                  skim the findings list without an engineering glossary.
         """
-        if _tier_hidden(tag):
+        # A finding that reports the tier as not configured explains its
+        # absence, so it is kept even though it names a hidden tier.
+        if _tier_hidden(tag) and not str(tag).rstrip().endswith("NOT CONFIGURED"):
             return ""
         plain_html = (
             f'<div class="fi-plain" style="margin:4px 0 6px;color:#f1f5f9;'
@@ -10667,6 +10669,9 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
         # Absolute GB rather than % of capacity, for the same reason as the
         # tier charts: the percentage needs a ceiling, and a tier's ceiling can
         # be unknown or elastic.  Values are already in GB here.
+        # The note explains a missing L3 capacity, so it goes with the L3 label.
+        if not has_l3:
+            _l3_cap_missing = ""
         _mc_cap_svg = _amoprof_exec_svg_tier_occupancy(
             _mc_cap_pct, window=_occ_win, wall_start=_occ_wall, mode="abs",
             title="Memory hierarchy capacity used",
@@ -10674,7 +10679,8 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
                      "in the tier, not only KV \u00b7 dashed line = known capacity "
                      "\u00b7 L1 from nvidia-smi memory.used, L2 from /proc/meminfo"
                      + (f", {_TIER} from the store\u2019s own byte counters"
-                        + _l3_cap_missing if has_l3 else ""),
+                        if has_l3 else "")
+                     + _l3_cap_missing,
             yaxis="GB used (log)", unit_label="GB") + _src_block_from_series(
                 _mc_cap_pct, note="Absolute bytes resident per tier, straight from each tier\u2019s own accounting \u2014 no KV bytes/token conversion, so this chart is unaffected by that estimate. A series marked FLAT is a single scalar held constant across the window, not a measured shape.") if _mc_cap_pct else ""
 
