@@ -1278,10 +1278,10 @@ def _prom_discover_targets(base_url: str,
 
     Returns dict like:
       {
-        "sglang":        ["testhost203.domain.com:30000"],
-        "dcgm":          ["testhost203.domain.com:9400"],
-        "node":          ["testhost203.domain.com:9100"],
-        "ipmi_exporter": ["testhost203.domain.com:9290"],
+        "sglang":        ["testhost203.example.com:30000"],
+        "dcgm":          ["testhost203.example.com:9400"],
+        "node":          ["testhost203.example.com:9100"],
+        "ipmi_exporter": ["testhost203.example.com:9290"],
       }
     """
     try:
@@ -2262,8 +2262,8 @@ def collect_from_prometheus_api(
         output_dir    : If set, write raw CSVs for offline re-analysis
         instance      : Filter to a specific Prometheus instance label.
                         Matches the 'instance' label in your metrics.
-                        Example: "testhost203.domain.com:30000"
-                        Equivalent to: {instance="testhost203.domain.com:30000"}
+                        Example: "testhost203.example.com:30000"
+                        Equivalent to: {instance="testhost203.example.com:30000"}
         job           : Filter to a specific Prometheus job label.
                         Example: "sglang", "dcgm", "node_exporter"
         extra_labels  : Any additional label filters as a dict.
@@ -2271,15 +2271,15 @@ def collect_from_prometheus_api(
                         Multiple labels are ANDed together.
 
     Label filter examples:
-        --prom-instance testhost203.domain.com:30000
-          → {instance="testhost203.domain.com:30000"}
+        --prom-instance testhost203.example.com:30000
+          → {instance="testhost203.example.com:30000"}
 
-        --prom-instance testhost203.domain.com:30000 --prom-job sglang
-          → {instance="testhost203.domain.com:30000",job="sglang"}
+        --prom-instance testhost203.example.com:30000 --prom-job sglang
+          → {instance="testhost203.example.com:30000",job="sglang"}
 
         curl equivalent:
           curl -G 'http://1.2.3.21:9090/api/v1/query' \\
-            --data-urlencode 'query={instance="testhost203.domain.com:30000"}'
+            --data-urlencode 'query={instance="testhost203.example.com:30000"}'
 
     Returns:
         data dict compatible with extract_metrics()
@@ -24655,9 +24655,9 @@ def main():
     parser.add_argument("--prom-instance", default="", metavar="INSTANCE",
                         help="Filter all Prometheus queries to a specific instance label.\n"
                              "Equivalent to appending {instance='VALUE'} to every PromQL query.\n"
-                             "  Example: --prom-instance testhost203.domain.com:30000\n"
+                             "  Example: --prom-instance testhost203.example.com:30000\n"
                              "  Equivalent curl: curl -G '.../query' \\\n"
-                             "    --data-urlencode 'query={instance=\"testhost203.domain.com:30000\"}'\n"
+                             "    --data-urlencode 'query={instance=\"testhost203.example.com:30000\"}'\n"
                              "Use to isolate one DGX node when multiple nodes report to the same server.")
     parser.add_argument("--prom-job", default="", metavar="JOB",
                         help="Filter Prometheus queries to a specific job label.\n"

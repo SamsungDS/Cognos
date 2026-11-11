@@ -3306,7 +3306,7 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Filter all PromQL queries to one Prometheus 'instance' "
                         "label. Use this to isolate one node when multiple "
                         "nodes report to the same Prometheus server. "
-                        "Example: --prom-instance testhost203.domain.com:30000")
+                        "Example: --prom-instance testhost203.example.com:30000")
     a.add_argument("--prom-job", default="",
                    help="Filter to a specific Prometheus job label. "
                         "Example: --prom-job sglang  (or dcgm, node, ipmi_exporter). "

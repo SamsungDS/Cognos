@@ -18,7 +18,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs
 
-TESTHOST201, TESTHOST203, TESTHOST303 = "testhost201.domain.com", "testhost203.domain.com", "testhost303.domain.com"
+TESTHOST201, TESTHOST203, TESTHOST303 = "testhost201.example.com", "testhost203.example.com", "testhost303.example.com"
 MIB = 1048576.0
 
 # (metric, labels, base, slope) -- slope 0 for gauges

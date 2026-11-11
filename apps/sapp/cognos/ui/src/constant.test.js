@@ -110,7 +110,7 @@ describe('fetchData', () => {
 
   test('calls setDataCallback with fetched data on success', async () => {
     // Mock data that the fetch will return
-    const mockData = [{ label: "testhost402.domain.com", value: "testhost402.domain.com" }];
+    const mockData = [{ label: "testhost402.example.com", value: "testhost402.example.com" }];
     
     // Mock the fetch response to resolve successfully
     global.fetch.mockResolvedValueOnce({
