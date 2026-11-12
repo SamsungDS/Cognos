@@ -11,7 +11,7 @@ class TestMetrics(unittest.TestCase):
         self.app_url = config['metrics_url']
         self.host_name = config['host_name']
         self.utils = TestUtils(self.app_url)
-        self.utils.login(config['username'], config['password'])
+        self.utils.wait_for_app_loaded()
         base = self.utils.driver.current_url.split("/", 3)[0:3]
         base_url = "/".join(base)
         self.utils.driver.get(f"{base_url}/metrics")

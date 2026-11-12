@@ -17,7 +17,7 @@ MOCK_CLUSTER_NODES = ["testhost101", "testhost103"]
 MOCK_DEVICES = {
     "testhost101": [{'device_id': 33638416328448, 'vendor_device_type': 'CMM-H', 'pcie_addr': '0000:27:00.0'}],
     "testhost103": [
-        {'device_id': 33638416328448, 'vendor_device_type': 'CMM-H', 'pcie_addr': '0000:27:00.0'},
+        {'device_id': 33638416373248, 'vendor_device_type': 'CMM-H', 'pcie_addr': '0000:27:00.0'},
         {'device_id': 33638416341504, 'vendor_device_type': 'CMM-H', 'pcie_addr': '0000:5a:00.0'},
         {'device_id': 33638416369152, 'vendor_device_type': 'CMM-H', 'pcie_addr': '0000:c6:00.0'},
         {'device_id': 33638416360448, 'vendor_device_type': 'CMM-H', 'pcie_addr': '0000:a4:00.0'}
@@ -101,16 +101,16 @@ MOCK_DEVICE_INFO = {
             'FW_revision': '1.0.0',
             'location': '0000:c6:00.0',
             'total_capacity_MB': 2064312
-        }.update(BASE_DEVICE_INFO),
-        33638416328448: {
+        } | BASE_DEVICE_INFO,
+        33638416373248: {
             'api_version': 1.0,
-            'device_id': 33638416328448,
+            'device_id': 33638416373248,
             'manufacturer': 'samsung',
             'serial_number': 0,
             'FW_revision': '1.0.0',
             'location': '0000:27:00.0',
             'total_capacity_MB': 2064331
-        }.update(BASE_DEVICE_INFO),
+        } | BASE_DEVICE_INFO,
         33638416341504: {
             'api_version': 1.0,
             'device_id': 33638416341504,
@@ -119,7 +119,7 @@ MOCK_DEVICE_INFO = {
             'FW_revision': '1.0.0',
             'location': '0000:5a:00.0',
             'total_capacity_MB': 2064313,
-        }.update(BASE_DEVICE_INFO),
+        } | BASE_DEVICE_INFO,
         33638416360448: {
             'api_version': 1.0,
             'device_id': 33638416360448,
@@ -128,7 +128,7 @@ MOCK_DEVICE_INFO = {
             'FW_revision': '1.0.0',
             'location': '0000:a4:00.0',
             'total_capacity_MB': 2064398
-        }.update(BASE_DEVICE_INFO)
+        } | BASE_DEVICE_INFO
     }
 }
 

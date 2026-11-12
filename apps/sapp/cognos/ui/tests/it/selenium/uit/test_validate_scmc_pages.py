@@ -12,7 +12,7 @@ class PageValidationTest(unittest.TestCase):
         config = TestUtils.load_config()
         self.app_url = config['scmc_url']
         self.utils = TestUtils(self.app_url)
-        self.utils.login(config['username'], config['password'])
+        self.utils.wait_for_app_loaded()
         # Define pages with locators and expected widgets
         self.pages = [
             {

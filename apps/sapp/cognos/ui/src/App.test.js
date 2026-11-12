@@ -53,17 +53,6 @@ jest.mock('./components/SideBar', () => {
   };
 });
 
-// Mock ProtectedRoute to always render children
-jest.mock('./components/ProtectedRoute', () => {
-  return function ProtectedRoute({ children, allowedRoles }) {
-    return (
-      <div data-testid="protected-route" data-allowed-roles={allowedRoles?.join(',') || 'all'}>
-        {children}
-      </div>
-    );
-  };
-});
-
 // Mock CSS imports
 jest.mock('./App.css', () => ({}));
 jest.mock('bootstrap/dist/css/bootstrap.min.css', () => ({}));

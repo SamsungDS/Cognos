@@ -71,57 +71,18 @@ svk-install:
     # Substitute '.publisher_topic' value with the term "metric"
     - jq '.publisher_topic = "metric"' $SVK_APP_SUBSCRIBER_CONF | sponge $SVK_APP_SUBSCRIBER_CONF
 
-    #### RBAC configuration (YAML) ####
-    - export SVK_APP_RBAC_YAML='/usr/local/svk/svk-app/cognos/rbac/core/etc/rbac.yaml'
-    # Substitute '.database' value with MONGODB_PORT value in SVK_APP_RBAC_YAML obtained from gitlab-ci.yml
-    - yq eval --inplace ".database.uri = \"mongodb://admin:admin@${VM_IP}:${MONGODB_PORT}\""  "$SVK_APP_RBAC_YAML"
-    # Substitute '.frontend' value with RBAC_UI_PORT value in SVK_APP_RBAC_YAML obtained from gitlab-ci.yml
-    - yq eval --inplace ".frontend.url = \"http://${VM_IP}:${RBAC_UI_PORT}\"" "$SVK_APP_RBAC_YAML"
-    # Substitute '.backend' value with RBAC_BACKEND_PORT value in SVK_APP_RBAC_YAML obtained from gitlab-ci.yml
-    - yq eval --inplace ".backend.url = \"http://${VM_IP}:${RBAC_BACKEND_PORT}\"" "$SVK_APP_RBAC_YAML"
-
-    #### RBAC docker-config.env configuration ####
-    - export SVK_APP_RBAC_ENV='/usr/local/svk/svk-app/cognos/rbac/docker-config.env'
-
-    # Substitute FRONTEND_PORT
-    - sed -i "s|^FRONTEND_PORT=.*|FRONTEND_PORT=${RBAC_UI_PORT}|" "$SVK_APP_RBAC_ENV"
-
-    # Substitute BACKEND_PORT
-    - sed -i "s|^BACKEND_PORT=.*|BACKEND_PORT=${RBAC_BACKEND_PORT}|" "$SVK_APP_RBAC_ENV"
-
-    # Substitute MONGODB_URI
-    - sed -i "s|^MONGODB_URI=.*|MONGODB_URI=mongodb://admin:admin@${VM_IP}:${MONGODB_PORT}|" "$SVK_APP_RBAC_ENV"
-
-    # Substitute SUPER_ADMIN credentials from GitLab variables
-    - sed -i "s|^SUPER_ADMIN_USERNAME=.*|SUPER_ADMIN_USERNAME=${SUPER_ADMIN_USERNAME}|" "$SVK_APP_RBAC_ENV"
-    - sed -i "s|^SUPER_ADMIN_EMAIL=.*|SUPER_ADMIN_EMAIL=${SUPER_ADMIN_EMAIL}|" "$SVK_APP_RBAC_ENV"
-    - sed -i "s|^SUPER_ADMIN_PASSWORD=.*|SUPER_ADMIN_PASSWORD=${SUPER_ADMIN_PASSWORD}|" "$SVK_APP_RBAC_ENV"
-    # Substitute BACKEND_URL based on SSL_ENABLED
-    - sed -i "s|^SSL_ENABLED=.*|SSL_ENABLED=${SSL_ENABLED}|" "$SVK_APP_RBAC_ENV"
-    - |
-      if [ "${SSL_ENABLED}" = "true" ]; then
-        PROTOCOL="https"
-      else
-        PROTOCOL="http"
-      fi
-      sed -i "s|^BACKEND_URL=.*|BACKEND_URL=${PROTOCOL}://${VM_IP}:${RBAC_BACKEND_PORT}|" "$SVK_APP_RBAC_ENV"
-
     #### SVK App UI configuration (JS) ####
     - |
       CONFIG_JS="/var/www/scmc/config.js"
       MGMT_ENDPOINT="http://${VM_IP}:${UI_PORT}"
       DATA_ENDPOINT="http://${VM_IP}:${BACKEND_PORT}"
       API_ENDPOINT="http://${VM_IP}:${BACKEND_PORT}/api/v2.0.1"
-      RBAC_ENDPOINT="http://${VM_IP}:${RBAC_UI_PORT}"
-      RBAC_ENABLED="true"
       DEV_MODE="true"
       cat > "$CONFIG_JS" <<EOF
       window.CONFIGS = {
           "mgmt_endpoint": "$MGMT_ENDPOINT",
           "data_endpoint": "$DATA_ENDPOINT",
           "api_endpoint": "$API_ENDPOINT",
-          "rbac_endpoint": "$RBAC_ENDPOINT",
-          "rbac_enabled": $RBAC_ENABLED,
           "clusterPolicy": "roundRobin", 
           "policyOptions": {
             "roundRobin": {
@@ -143,13 +104,6 @@ svk-install:
     - sed -i "s|^CAL_IP=.*|CAL_IP=${VM_IP}|" "$SVK_DIR/svk-app/cognos.config"
     # Step 5: Set SUB_HOST to indicate the host running the subscriber
 
-    # Start cognos-rbac asynchronously up front so its lengthy ExecStartPre chain
-    # (MongoDB container -> sleep 20 -> docker image build, ~87s total) runs in the
-    # background while the FW/app services start below. The unit Requires=docker.service,
-    # which is already up from before_script, and all RBAC config (rbac.yaml,
-    # docker-config.env) is written above, so an early --no-block start is safe.
-    # The RBAC readiness poll further down is the synchronization point.
-    - systemctl start --no-block cognos-rbac
     # Start the Management FW services
     - systemctl start cognos-controller.service
     - systemctl start cognos-restserver.service
@@ -161,123 +115,34 @@ svk-install:
     - systemctl start cognos-app
     - cd /usr/local/svk/svk-app/cognos/telegraf/
     - nohup /usr/local/svk/svk-app/env/bin/python3 poll.py > /dev/null 2>&1 &
-    #### Create Admin User Automatically ####
-    - echo "Waiting for cognos-rbac service to be ready..."
-    - export API_BASE_URL="http://${VM_IP}:${RBAC_BACKEND_PORT}/api"
-    - echo "Checking RBAC API availability at ${API_BASE_URL}..."
-    - echo "Note RBAC service typically takes 87+ seconds to start..."
-    - export MAX_RETRIES=48
-    - export RETRY_COUNT=0
-    - export WAIT_TIME=5
+    #### Wait for metrics ####
+    # The integration tests render live CPU/memory graphs, so wait until the backend
+    # serves at least one CPU/memory sample for every host before the deploy finishes
     - |
-      while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
-        HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${API_BASE_URL}/login" -H "Content-Type: application/json" -d '{"username":"test","password":"test"}' 2>/dev/null || echo "000")
-        # Ready = the auth route processed the request: any 2xx/4xx counts. Reject 5xx
-        # (server still booting) and the 000 sentinel (connection refused) so a cold-start
-        # error is never mistaken for ready. Log the satisfying code for future tuning.
-        if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 500 ] 2>/dev/null; then
-          ELAPSED_TIME=$((RETRY_COUNT * WAIT_TIME))
-          echo "✓ RBAC API is ready (HTTP $HTTP_CODE) after ${ELAPSED_TIME} seconds"
-          break
-        fi
+      API_ENDPOINT="http://${VM_IP}:${BACKEND_PORT}/api/v2.0.1"
+      metrics_ready() {
+        HOSTS=$(curl -sf "${API_ENDPOINT}/all_hosts" | jq -r '.[].value') || return 1
+        [ -n "$HOSTS" ] || return 1
+        for HOST in $HOSTS; do
+          ROWS=$(curl -sf -X POST "${API_ENDPOINT}/metrics" -H "Content-Type: application/json" -d "{\"metric_type\": \"cpu_mem_usage\", \"host\": \"${HOST}\"}" | jq 'length') || return 1
+          # First row is the chart header, so a sample means more than one row
+          [ "$ROWS" -gt 1 ] || return 1
+        done
+      }
+      WAIT_TIME=5
+      MAX_RETRIES=60
+      RETRY_COUNT=0
+      until metrics_ready; do
         RETRY_COUNT=$((RETRY_COUNT + 1))
-        ELAPSED_TIME=$((RETRY_COUNT * WAIT_TIME))
-        echo "Attempt $RETRY_COUNT/$MAX_RETRIES (${ELAPSED_TIME}s elapsed): Got HTTP ${HTTP_CODE}, waiting ${WAIT_TIME} seconds..."
+        if [ $RETRY_COUNT -ge $MAX_RETRIES ]; then
+          echo "ERROR: No CPU/memory metrics after $((MAX_RETRIES * WAIT_TIME)) seconds"
+          journalctl -u cognos-app -u cognos-subscriber -n 100 --no-pager || true
+          exit 1
+        fi
+        echo "Waiting for CPU/memory metrics ($((RETRY_COUNT * WAIT_TIME))s elapsed)..."
         sleep $WAIT_TIME
       done
-      if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
-        TOTAL_WAIT=$((MAX_RETRIES * WAIT_TIME))
-        echo "ERROR: RBAC API did not become available after ${TOTAL_WAIT} seconds"
-        echo ""
-        echo "=== RBAC Service Logs (last 100 lines) ==="
-        journalctl -u cognos-rbac.service -n 100 --no-pager || true
-        echo ""
-        echo "=== Port Listening Check ==="
-        netstat -tlnp | grep ${RBAC_BACKEND_PORT} || ss -tlnp | grep ${RBAC_BACKEND_PORT} || echo "Port ${RBAC_BACKEND_PORT} not listening"
-        echo ""
-        echo "=== Docker Container Status ==="
-        docker ps -a | grep rbac || echo "No RBAC containers found"
-        echo ""
-        echo "=== Direct curl test ==="
-        curl -v "http://localhost:${RBAC_BACKEND_PORT}/api/login" 2>&1 || true
-        exit 1
-      fi
-    - |
-      if [ -n "$NEW_ADMIN_USERNAME" ]; then
-        set +e
-        echo "================================================"
-        echo "Creating and approving new admin user"
-        echo "================================================"
-        echo "API Base URL: ${API_BASE_URL}"
-        echo "New user: ${NEW_ADMIN_USERNAME} (${NEW_ADMIN_EMAIL})"
-        echo ""
-        echo "[Step 1/4] Creating user: ${NEW_ADMIN_USERNAME}"
-        SIGNUP_RESPONSE=$(curl -s -w "\nHTTP_CODE:%{http_code}" -X POST "${API_BASE_URL}/signup" -H "Content-Type: application/json" -d "{\"username\":\"${NEW_ADMIN_USERNAME}\",\"email\":\"${NEW_ADMIN_EMAIL}\",\"password\":\"${NEW_ADMIN_PASSWORD}\",\"role\":\"${NEW_ADMIN_ROLE:-admin}\"}")
-        HTTP_CODE=$(echo "$SIGNUP_RESPONSE" | grep "HTTP_CODE:" | cut -d: -f2)
-        SIGNUP_BODY=$(echo "$SIGNUP_RESPONSE" | sed '/HTTP_CODE:/d')
-        echo "HTTP Status: $HTTP_CODE"
-        echo "Response: $SIGNUP_BODY"
-        if echo "$SIGNUP_BODY" | grep -qi "already exists"; then
-          echo "Warning: User already exists, continuing with approval..."
-        elif echo "$SIGNUP_BODY" | grep -qi "Internal server error"; then
-          echo "Note: Got expected 'Internal server error' - user should be created"
-        fi
-        sleep 3
-        echo ""
-        echo "[Step 2/4] Logging in as super admin..."
-        LOGIN_RESPONSE=$(curl -s -w "\nHTTP_CODE:%{http_code}" -X POST "${API_BASE_URL}/login" -H "Content-Type: application/json" -d "{\"username\":\"${SUPER_ADMIN_USERNAME}\",\"password\":\"${SUPER_ADMIN_PASSWORD}\"}")
-        HTTP_CODE=$(echo "$LOGIN_RESPONSE" | grep "HTTP_CODE:" | cut -d: -f2)
-        LOGIN_BODY=$(echo "$LOGIN_RESPONSE" | sed '/HTTP_CODE:/d')
-        echo "HTTP Status: $HTTP_CODE"
-        TOKEN=$(echo "$LOGIN_BODY" | grep -o '"token":"[^"]*' | cut -d'"' -f4)
-        if [ -z "$TOKEN" ]; then
-          echo "ERROR: Failed to get authentication token"
-          echo "Login response: $LOGIN_BODY"
-          echo "Please check SUPER_ADMIN credentials and RBAC service status"
-          set -e
-          exit 1
-        fi
-        echo "✓ Authentication successful"
-        echo ""
-        echo "[Step 3/4] Fetching user ID..."
-        USER_LIST=$(curl -s -w "\nHTTP_CODE:%{http_code}" -X GET "${API_BASE_URL}/all-users" -H "Content-Type: application/json" -H "Authorization: Bearer ${TOKEN}")
-        HTTP_CODE=$(echo "$USER_LIST" | grep "HTTP_CODE:" | cut -d: -f2)
-        USER_LIST_BODY=$(echo "$USER_LIST" | sed '/HTTP_CODE:/d')
-        echo "HTTP Status: $HTTP_CODE"
-        USER_ID=$(echo "$USER_LIST_BODY" | grep -o "\"id\":\"[^\"]*\"[^}]*\"username\":\"${NEW_ADMIN_USERNAME}\"" | grep -o "\"id\":\"[^\"]*" | cut -d'"' -f4)
-        if [ -z "$USER_ID" ]; then
-          echo "ERROR: Could not find user ID for: ${NEW_ADMIN_USERNAME}"
-          echo "User list response (first 1000 chars):"
-          echo "$USER_LIST_BODY" | head -c 1000
-          set -e
-          exit 1
-        fi
-        echo "✓ Found user ID: $USER_ID"
-        echo ""
-        echo "[Step 4/4] Approving user..."
-        APPROVAL_RESPONSE=$(curl -s -w "\nHTTP_CODE:%{http_code}" -X POST "${API_BASE_URL}/update-user-approval" -H "Content-Type: application/json" -H "Authorization: Bearer ${TOKEN}" -d "{\"userId\":\"${USER_ID}\",\"action\":\"approve\"}")
-        HTTP_CODE=$(echo "$APPROVAL_RESPONSE" | grep "HTTP_CODE:" | cut -d: -f2)
-        APPROVAL_BODY=$(echo "$APPROVAL_RESPONSE" | sed '/HTTP_CODE:/d')
-        echo "HTTP Status: $HTTP_CODE"
-        echo "Response: $APPROVAL_BODY"
-        if echo "$APPROVAL_BODY" | grep -q "approved successfully"; then
-          echo ""
-          echo "================================================"
-          echo "✓ SUCCESS: User ${NEW_ADMIN_USERNAME} created and approved!"
-          echo "================================================"
-          set -e
-        else
-          echo ""
-          echo "================================================"
-          echo "✗ ERROR: User approval failed"
-          echo "================================================"
-          echo "Full response: $APPROVAL_BODY"
-          set -e
-          exit 1
-        fi
-      else
-        echo "Skipping new admin user creation (NEW_ADMIN_USERNAME not provided)"
-      fi
+      echo "✓ CPU/memory metrics available for all hosts after $((RETRY_COUNT * WAIT_TIME)) seconds"
 
     #### SVK installation complete ####
   rules:

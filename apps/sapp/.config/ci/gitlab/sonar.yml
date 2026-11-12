@@ -14,14 +14,12 @@ sonar-scanner:
     - |
       sonar-scanner \
         -Dsonar.python.coverage.reportPaths=$backend_reports_dir/coverage.xml \
-        -Dsonar.javascript.lcov.reportPaths=$ui_reports_dir/lcov.info,$rbac_client_reports_dir/lcov.info
+        -Dsonar.javascript.lcov.reportPaths=$ui_reports_dir/lcov.info
   allow_failure: false
   needs:
     - job: "backend unit test: [ubuntu22]"
       artifacts: true
     - job: "ui unit test: [ubuntu22]"
-      artifacts: true
-    - job: "rbac unit test: [ubuntu22]"
       artifacts: true
   rules:
     - !reference [.default_rules, merge_and_push]

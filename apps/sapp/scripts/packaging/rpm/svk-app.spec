@@ -10,7 +10,7 @@ License:        Samsung Internal
 BuildRequires: systemd-rpm-macros nodejs npm
 
 # Runtime dependencies
-Requires: systemd python3 nodejs npm libgfortran libquadmath docker-ce-cli caddy
+Requires: systemd python3 nodejs npm libgfortran libquadmath caddy
 
 %global debug_package %{nil}
 %global __strip /bin/true
@@ -68,27 +68,6 @@ cp %{_projectdir}/scripts/dependencies/python/requirements.txt ${INSTALL_PATH}/r
 # copying SCMC version file
 cp %{_projectdir}/cognos/SCMC_VERSION ${INSTALL_PATH}
 
-# copying RBAC files
-mkdir -p -v ${INSTALL_PATH}/cognos/rbac/
-mkdir -p ${INSTALL_PATH}/cognos/rbac/core/bin
-mkdir -p ${INSTALL_PATH}/cognos/rbac/core/etc
-mkdir -p ${INSTALL_PATH}/cognos/rbac/ssl
-mkdir -p ${INSTALL_PATH}/cognos/rbac/core/lib
-cp %{_projectdir}/cognos/rbac/rbac-docker-build-by-os.sh ${INSTALL_PATH}/cognos/rbac/
-cp %{_projectdir}/cognos/rbac/ubuntu_Dockerfile ${INSTALL_PATH}/cognos/rbac/
-cp %{_projectdir}/cognos/rbac/oel_Dockerfile ${INSTALL_PATH}/cognos/rbac/
-cp %{_projectdir}/cognos/rbac/docker-config.env ${INSTALL_PATH}/cognos/rbac/
-cp %{_projectdir}/cognos/rbac/docker-env-setup.sh ${INSTALL_PATH}/cognos/rbac/
-cp %{_projectdir}/cognos/rbac/ecosystem.config.js ${INSTALL_PATH}/cognos/rbac/
-cp -r %{_projectdir}/cognos/rbac/core/bin/rbac-client-repo ${INSTALL_PATH}/cognos/rbac/core/bin/
-cp -r %{_projectdir}/cognos/rbac/core/bin/rbac-service ${INSTALL_PATH}/cognos/rbac/core/bin/
-cp %{_projectdir}/cognos/rbac/core/etc/rbac.yaml ${INSTALL_PATH}/cognos/rbac/core/etc/
-cp -r %{_projectdir}/cognos/rbac/core/bin/rbac-service/rbac-module ${INSTALL_PATH}/cognos/rbac/core/bin/rbac-service/
-cp %{_projectdir}/cognos/rbac/core/etc/ports.txt ${INSTALL_PATH}/cognos/rbac/core/etc/
-cp %{_projectdir}/cognos/rbac/core/etc/version.txt ${INSTALL_PATH}/cognos/rbac/core/etc/
-cp %{_projectdir}/cognos/rbac/core/etc/rbac_*.json ${INSTALL_PATH}/cognos/rbac/core/etc/
-cp -r %{_projectdir}/cognos/rbac/core/lib/licensing ${INSTALL_PATH}/cognos/rbac/core/lib/
-
 # copying Telegraf files
 mkdir -p -v ${INSTALL_PATH}/cognos/telegraf
 cp -r %{_projectdir}/cognos/telegraf/* ${INSTALL_PATH}/cognos/telegraf/
@@ -98,7 +77,6 @@ mkdir -p %{buildroot}%{_unitdir}
 install -d %{buildroot}%{_unitdir}
 install -m 0644 %{_projectdir}/scripts/services/cognos-app.service           %{buildroot}%{_unitdir}/cognos-app.service
 install -m 0644 %{_projectdir}/scripts/services/cognos-subscriber.service    %{buildroot}%{_unitdir}/cognos-subscriber.service
-install -m 0644 %{_projectdir}/scripts/services/cognos-rbac.service          %{buildroot}%{_unitdir}/cognos-rbac.service
 
 # copy/install cognos.config
 install -m 0644 %{_projectdir}/scripts/cognos.config ${INSTALL_PATH}/cognos.config
@@ -124,22 +102,11 @@ install -m 0644 %{_projectdir}/scripts/cognos.config ${INSTALL_PATH}/cognos.conf
 %{svk_install_dir}/cognos/backend/config/*
 %dir %{svk_install_dir}/cognos/subscriber/
 %{svk_install_dir}/cognos/subscriber/*
-%dir %{svk_install_dir}/cognos/rbac/
-%{svk_install_dir}/cognos/rbac/*
-%dir %{svk_install_dir}/cognos/rbac/core/bin/
-%{svk_install_dir}/cognos/rbac/core/bin/*
-%dir %{svk_install_dir}/cognos/rbac/core/bin/rbac-service/
-%{svk_install_dir}/cognos/rbac/core/bin/rbac-service/*
-%dir %{svk_install_dir}/cognos/rbac/core/etc/
-%{svk_install_dir}/cognos/rbac/core/etc/*
-%dir %{svk_install_dir}/cognos/rbac/core/lib/
-%{svk_install_dir}/cognos/rbac/core/lib/*
 %dir %{svk_install_dir}/cognos/telegraf/
 %{svk_install_dir}/cognos/telegraf/*
 # systemd units
 %{_unitdir}/cognos-app.service
 %{_unitdir}/cognos-subscriber.service
-%{_unitdir}/cognos-rbac.service
 
 %post
 set -e
@@ -185,12 +152,10 @@ systemctl restart caddy
 
 %systemd_post cognos-app.service
 %systemd_post cognos-subscriber.service
-%systemd_post cognos-rbac.service
 
 %preun
 %systemd_preun cognos-app.service
 %systemd_preun cognos-subscriber.service
-%systemd_preun cognos-rbac.service
 if [ $1 -eq 0 ]; then
     rm -rf /usr/local/svk/svk-app
 fi
@@ -198,7 +163,6 @@ fi
 %postun
 %systemd_postun_with_restart cognos-app.service
 %systemd_postun_with_restart cognos-subscriber.service
-%systemd_postun_with_restart cognos-rbac.service
 
 %changelog
 * Wed Mar 19 2026 Nadim Sarras <nadim.s@samsung.com>

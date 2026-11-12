@@ -15,7 +15,7 @@ class TestDashboard(unittest.TestCase):
         config = TestUtils.load_config()
         self.app_url = config['dashboard_url']
         self.utils = TestUtils(self.app_url)
-        self.utils.login(config['username'], config['password'])
+        self.utils.wait_for_app_loaded()
         self.logger = TestDashboard.logger
 
     def tearDown(self):

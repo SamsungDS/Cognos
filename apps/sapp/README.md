@@ -50,7 +50,6 @@ Dependencies;
  - python3.10-venv
  - nodejs
  - npm
- - Docker version 28.3.3, (https://docs.docker.com/engine/install/ubuntu/)
  - caddy
 
 Installation Instructions for svk-app debian package
@@ -170,7 +169,6 @@ sudo /usr/local/svk/mgmt-fw/bin/svksvcmgr --svk_conf_file /etc/svk/mgmt_fw_confi
 sudo systemctl start cognos-subscriber
 telegraf --config /usr/local/svk/svk-app/cognos/telegraf/telegraf.conf
 sudo systemctl start cognos-app
-sudo systemctl start cognos-rbac
 sudo systemctl restart caddy
 ```
 

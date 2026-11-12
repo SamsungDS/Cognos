@@ -34,21 +34,3 @@ ui unit test:
   # Wait for the docker images to be pushed, otherwise a stale image is pulled
   needs:
     - build docker
-
-rbac unit test:
-  extends: ui unit test
-  cache:
-    - key:
-        files:
-          - cognos/rbac/core/bin/rbac-client-repo/package-lock.json
-        prefix: rbac
-      paths:
-        - cognos/rbac/core/bin/rbac-client-repo/node_modules
-        - .npm
-      policy: pull-push
-  variables:
-    TEST_DIR: "$rbac_dir"
-    ui_reports_dir: "$rbac_client_reports_dir"
-  # Wait for the docker images to be pushed, otherwise a stale image is pulled
-  needs:
-    - build docker
