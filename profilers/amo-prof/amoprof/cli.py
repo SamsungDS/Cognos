@@ -994,6 +994,36 @@ def _apply_benchmark_to_setup(args, raw_dir: Path) -> None:
         log.warning("could not record --benchmark in setup_details: %s", e)
 
 
+def _warn_missing_params(args, command: str, raw_dir: "Path | None" = None) -> list:
+    """Warn, at start, about parameters left to a default that affects the results.
+
+    Nothing is required: a report made without them was simply not told, and
+    the operator only found out from the report.  Returns the messages.
+    """
+    given = getattr(args, "_given_opts", set()) or set()
+    msgs = []
+    if "--output-dir" not in given:
+        _dst = (Path(args.output_dir).expanduser().resolve() if getattr(args, "output_dir", "")
+                else (Path(args.run_dir).expanduser().resolve()
+                      if getattr(args, "run_dir", "") else Path(".").resolve()))
+        msgs.append(f"no --output-dir: output goes to the default, {_dst}")
+    _has_cfg = bool(raw_dir and (Path(raw_dir) / "model_config.json").exists())
+    if not getattr(args, "model_path", "") and not _has_cfg:
+        msgs.append("no --model-path: KV bytes per token will be estimated from the model "
+                    "name" + (" unless the window carries amoprof_model_config_* metrics"
+                              if command == "analyze" and getattr(args, "prometheus", None) else "")
+                    + ", so every KV figure in GB is approximate")
+    if command == "analyze" and getattr(args, "prometheus", None):
+        if not getattr(args, "start", "") and not getattr(args, "end", ""):
+            msgs.append("no --start/--end: the last hour up to now is analysed")
+        if not getattr(args, "prom_instance", ""):
+            msgs.append("no --prom-instance: the GPU host is inferred; on a Prometheus shared "
+                        "by several hosts their metrics can be mixed")
+    for m in msgs:
+        log.warning("Parameter not provided — %s.", m)
+    return msgs
+
+
 def _check_config_or_stop(args, setup: dict, observed: "set | None", source: str) -> int:
     """0 when the declared configuration holds, else log every problem and return 2."""
     from .config_checks import check_config
@@ -2416,6 +2446,7 @@ def _collect(args: argparse.Namespace) -> int:
                                     local_block_devices() or None, "on this host")
     if _rc_cfg:
         return _rc_cfg
+    _warn_missing_params(args, "collect")
 
     output_base = Path(args.output_dir).expanduser().resolve()
 
@@ -4344,6 +4375,14 @@ def _analyze(args) -> int:
         f"on {_cfg_host} in the analysed window (node_exporter)" if _cfg_host else "for this run")
     if _rc_cfg:
         return _rc_cfg
+    _warn_raw = None
+    if run_dir_arg:
+        try:
+            _, _warn_raw, _ = _resolve_run_and_raw_dir(Path(run_dir_arg).expanduser().resolve(),
+                                                       create=False)
+        except Exception:
+            _warn_raw = None
+    _warn_missing_params(args, "analyze", _warn_raw)
 
     # ── 2. Determine the working run_dir and report_dir ─────────────────────
     # run_dir  = where raw data lives (source for the report builder)
@@ -4654,6 +4693,8 @@ def main(argv: list[str] | None = None) -> int:
             "service", "--version", "-h", "--help"}:
         raw_argv = ["collect"] + raw_argv
     args = parser.parse_args(raw_argv)
+    # Options actually typed, so a default can be told from a choice.
+    args._given_opts = {t.split("=", 1)[0] for t in raw_argv if t.startswith("--")}
     _setup_logging(getattr(args, "verbose", False))
     if args.command == "analyze":
         return _analyze(args)
