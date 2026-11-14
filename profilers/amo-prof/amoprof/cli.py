@@ -227,6 +227,18 @@ def _fetch_sglang_server_info(args: argparse.Namespace) -> dict[str, Any]:
                 ports.append(int(_p.port))
         except Exception:
             pass
+    # analyze --prom-instance names the server being analysed.  Asking
+    # 127.0.0.1 instead described whatever ran on the machine doing the
+    # analysis: a testhost202 report took TP=8 from testhost201's own SGLang.
+    _pi = str(getattr(args, "prom_instance", "") or "")
+    if _pi and not host_explicit:
+        host = _pi.split(":")[0] or host
+        try:
+            _pp = int(_pi.rsplit(":", 1)[1]) if ":" in _pi else 0
+        except ValueError:
+            _pp = 0
+        if _pp and _pp not in ports:
+            ports.insert(0, _pp)
     for _default in (30000, 8000):
         if _default not in ports:
             ports.append(_default)
@@ -785,6 +797,23 @@ def _write_gpu_config(raw_dir: Path, args: "argparse.Namespace | None" = None) -
             "not that the server is single-GPU. HBM capacity uses TP=%d.",
             tp_i, _tp_setup, tp_i, tp_i)
     dp_i = _as_int(dp, 0) or 1
+    # --setup-details-override means the operator's file describes the run;
+    # its TP/DP win over a live /server_info, which describes whatever server
+    # answers now (a testhost202 TP=1 run was reported as 8 GPUs in use).
+    if args is not None and getattr(args, "setup_details_override", False):
+        try:
+            from .config_checks import load_setup as _ls
+            _ov = _ls(getattr(args, "setup_details", ""))
+        except Exception:
+            _ov = {}
+        _tp_ov = _as_int(_ov.get("TP size") or _ov.get("tp_size"), 0)
+        _dp_ov = _as_int(_ov.get("DP size") or _ov.get("dp_size"), 0)
+        if _tp_ov > 0:
+            if tp_i and tp_i != _tp_ov:
+                log.info("GPU config: --setup-details-override TP=%d replaces server_info TP=%d.",
+                         _tp_ov, tp_i)
+            tp_i = _tp_ov
+            dp_i = _dp_ov or dp_i
     gpus_in_use = tp_i * dp_i if tp_i > 0 else 0
     if gpus_in_use <= 0 or gpus_in_use > len(cfg["gpus"]):
         gpus_in_use = len(cfg["gpus"])
@@ -892,8 +921,14 @@ def report_filename(raw_dir: Path, report_type: str,
     # "Host" in setup_details is often SGLang's --host bind address
     # (0.0.0.0), which says nothing about the node; skip such values.
     _bind_addrs = {"0.0.0.0", "::", "[::]", "127.0.0.1", "::1", "localhost"}
+    # The analysed server's host from its Prometheus labels comes before
+    # gpu_config's hostname, which is the machine that ran the analysis: a
+    # testhost202 report analysed on testhost201 was named after testhost201.
+    _prom_si = (_load("sglang_summary.json").get("prometheus_server_info") or {})
+    _prom_si = _prom_si if isinstance(_prom_si, dict) else {}
     node = next((str(v) for v in (setup.get("Host"), setup.get("host"),
-                                  setup.get("Hostname"), gcfg.get("hostname"))
+                                  setup.get("Hostname"), _prom_si.get("Host"),
+                                  gcfg.get("hostname"))
                  if v and str(v).strip().lower() not in _bind_addrs), "")
     if not node:
         try:

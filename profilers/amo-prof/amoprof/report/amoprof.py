@@ -2051,7 +2051,8 @@ def _prom_find_active_spans(base_url: str, liveness_metric: str,
     return out
 
 
-def _prom_extract_server_info(base_url: str, t_start: float, t_end: float) -> dict:
+def _prom_extract_server_info(base_url: str, t_start: float, t_end: float,
+                              selector: str = "") -> dict:
     """Derive real server/setup info from SGLang Prometheus metric labels.
 
     SGLang metrics carry the live server configuration as labels — e.g.
@@ -2083,10 +2084,14 @@ def _prom_extract_server_info(base_url: str, t_start: float, t_end: float) -> di
 
     at = t_end  # sample at window end; labels are stable across the run
     # Any sglang series carries the identity labels. num_running_reqs is ubiquitous.
-    rows = (_instant("sglang:num_running_reqs", at)
-            or _instant("sglang_num_running_reqs", at)
-            or _instant("sglang:gen_throughput", at)
-            or _instant("sglang_gen_throughput", at))
+    # Scoped to the analysed instance: unscoped, rows[0] was whichever server
+    # answered first, and a testhost202 Qwen report showed testhost201 gemma's model path
+    # and host (and its ranks counted toward TP).
+    _sel = selector or ""
+    rows = (_instant("sglang:num_running_reqs" + _sel, at)
+            or _instant("sglang_num_running_reqs" + _sel, at)
+            or _instant("sglang:gen_throughput" + _sel, at)
+            or _instant("sglang_gen_throughput" + _sel, at))
     if rows:
         lbl = rows[0].get("metric", {})
         if lbl.get("model_name"):
@@ -2128,7 +2133,8 @@ def _prom_extract_server_info(base_url: str, t_start: float, t_end: float) -> di
             info["EP size"] = str(ep)
 
     # KV page configuration.
-    cfg = _instant("sglang:cache_config_info", at) or _instant("sglang_cache_config_info", at)
+    cfg = (_instant("sglang:cache_config_info" + _sel, at)
+           or _instant("sglang_cache_config_info" + _sel, at))
     if cfg:
         lbl = cfg[0].get("metric", {})
         if lbl.get("page_size"):
@@ -3764,7 +3770,7 @@ def collect_from_prometheus_api(
     # setup table reflects this server (model, instance, TP/PP/EP, page size)
     # instead of falling back to a fabricated default profile.
     try:
-        _server_info = _prom_extract_server_info(base, t_start, t_end)
+        _server_info = _prom_extract_server_info(base, t_start, t_end, selector=selector)
     except Exception:
         _server_info = {}
     _detected_model = _server_info.get("Model", "unknown")
@@ -18530,6 +18536,40 @@ def img(b64: str, alt: str = "") -> str:
         return f'<div style="height:100px;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:12px">No data for {alt}</div>'
     return f'<img src="data:image/png;base64,{b64}" alt="{alt}" style="width:100%;max-width:100%;height:auto;display:block;object-fit:contain;border-radius:8px;"/>'
 
+def _title_gpus(m: "Metrics") -> str:
+    """'1× A100' for the report title: GPUs serving the model, and their model.
+
+    It printed the host's device count with "A100" hard-coded, so a TP=1 run
+    on an 8-GPU host read "8× A100", and any other GPU read as an A100.
+    """
+    sd = getattr(m, "setup_details", {}) or {}
+
+    def _num(*keys):
+        for k in keys:
+            try:
+                v = float(str(sd.get(k, "")).replace(",", "").split()[0])
+                if v > 0:
+                    return v
+            except (ValueError, IndexError):
+                pass
+        return 0.0
+    host_n = int(getattr(m, "gpu_count", 0) or 0)
+    tp, dp = _num("TP size", "tp_size", "tensor_parallel_size"), _num("DP size", "dp_size") or 1.0
+    n = int(tp * dp) if tp > 0 else host_n
+    if host_n and n > host_n:
+        n = host_n
+    name = ""
+    try:
+        _rd = getattr(m, "_amoprof_raw_dir", "")
+        if _rd and (Path(_rd) / "gpu_config.json").exists():
+            name = str(json.loads((Path(_rd) / "gpu_config.json").read_text()).get("gpu_name", ""))
+    except Exception:
+        name = ""
+    name = name or str(sd.get("GPU", "") or "")
+    mt = re.search(r"\b(GB\d{3}|[ABHL]\d{2,3}S?|MI\d{3}X?)\b", name, re.I)
+    return f"{n or '?'}&times; {mt.group(1).upper() if mt else 'GPU'}"
+
+
 def kv_card(label, value, unit="", color=TEXT_C, sub="") -> str:
     return f"""
     <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px;min-width:120px">
@@ -19354,7 +19394,7 @@ document.addEventListener('DOMContentLoaded', function(){{
                      border-radius:20px;font-weight:700;border:1px solid #c7d2fe">AMOprof v1.0</span>
       </div>
       <div style="font-size:12px;color:#334155;font-family:monospace;margin-bottom:2px">{m.model}</div>
-      <div style="font-size:11px;color:#64748b">Run: {run_label} &middot; Duration: {m.run_duration_s/60:.0f}m &middot; {m.gpu_count}&times; A100</div>
+      <div style="font-size:11px;color:#64748b">Run: {run_label} &middot; Duration: {m.run_duration_s/60:.0f}m &middot; {_title_gpus(m)}</div>
     </div>
   </div>
   <div class="kpis" style="margin-top:16px">{kpis}</div>
