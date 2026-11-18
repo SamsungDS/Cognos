@@ -278,6 +278,28 @@ def validate_html(html: str, label: str) -> Result:
                 "LAYOUT Inference Cache Tier names each layer's memory type",
                 _line.strip()[:160])
 
+        # Its L1 figures and the L1 HBM tile describe one device: the KV pool
+        # is part of HBM used and the HBM total is the tile's capacity.  The
+        # line once read "L1 (HBM: 112 GB)" -- the pool -- over a tile of
+        # 271 GB / 344 GB, and looked like a contradiction.
+        m_l1 = re.search(r"L1 \(HBM: (?:([\d,.]+) of )?([\d,.]+) GB(?: used)?, "
+                         r"KV pool ([\d,.]+) GB\)", _line)
+        _hbm_t = next((v for l, v, _ in tiles if l.strip().lower().startswith("l1 hbm used")), "")
+        m_t = re.match(r"\s*([\d,.]+)\s*GB\s*/\s*([\d,.]+)\s*GB", _hbm_t)
+        if m_l1 and m_t:
+            _l1_used, dev, pool = (float(x.replace(",", "")) if x else None for x in m_l1.groups())
+            used, cap = (float(x.replace(",", "")) for x in m_t.groups())
+            if _l1_used is not None:
+                r.check(abs(_l1_used - used) <= max(0.1, 0.001 * used),
+                        "TILES cache-tier L1 HBM used equals the L1 HBM tile",
+                        f"tier {_l1_used:g} GB vs tile {used:g} GB")
+            r.check(pool <= used * 1.02,
+                    "TILES L1 KV pool in the cache tier fits inside L1 HBM used",
+                    f"KV pool {pool:g} GB vs HBM used {used:g} GB")
+            r.check(abs(dev - cap) <= max(1.0, 0.01 * cap),
+                    "TILES cache-tier L1 HBM total equals the L1 HBM tile's capacity",
+                    f"tier {dev:g} GB vs tile {cap:g} GB")
+
     # HBM composition is a partition of the device: its bands must add up to
     # the capacity in the chart header.  KV in use was once counted twice,
     # giving 214.1 GB (119%) on a 179 GB card.

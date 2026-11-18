@@ -31,9 +31,10 @@ def _with_setup(raw, **extra):
 def test_l35_run_lists_every_layer_with_type_and_capacity(tmp_path):
     line = _tier_line(_mk(tmp_path / "l35"))
     assert line.startswith("Enabled · L1 (HBM: ")
-    assert f"L1 (HBM: {GB(196_153 * KV_BYTES)})" in line           # KV pool
+    # The device total and the KV pool inside it, named apart.
+    assert re.search(rf"L1 \(HBM: [\d,.]+ of [\d,]+ GB used, KV pool {re.escape(GB(196_153 * KV_BYTES))}\)", line), line
     # HiCache allocation (host-total gauge x KV bytes), not the host's 1,082 GB of DRAM.
-    assert f"+ L2 (DRAM: {GB(392_307 * KV_BYTES)})" in line
+    assert f"+ L2 (DRAM KV pool: {GB(392_307 * KV_BYTES)})" in line
     # The store reports memory and file capacity but not DRAM vs CXL.
     assert "L3.5 (memory: 537 GB [DRAM/CXL split not reported] + NVMe SSD: 2,000 GB)" in line
     assert "L3 (NVMe SSD" not in line                              # no local L3 on a remote run

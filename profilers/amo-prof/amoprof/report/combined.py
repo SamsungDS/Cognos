@@ -5429,6 +5429,9 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
 
     hbm_used_total_gb = hbm_gb * active_gpu_count if hbm_gb > 0 else 0.0
     hbm_total_all_gpus_gb = hbm_total * active_gpu_count if hbm_total > 0 else 0.0
+    # Filled by the HBM composition chart below; the L1 HBM tile reuses it so
+    # its "KV pool + weights + other" split cannot disagree with the chart.
+    _hbm_bd: dict = {}
     gpu_count = active_gpu_count
     if hbm_total_all_gpus_gb > 0 and hbm_used_total_gb > 0:
         # Clamp: HBM used cannot physically exceed total capacity; if we still
@@ -7435,7 +7438,8 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
         # Every KV-cache layer this run has, with the memory type behind it
         # and the capacity it holds for KV, so a report can be tied to its
         # configuration at a glance (e.g. L3.5 on DRAM vs DRAM + CXL):
-        #   Enabled · L1 (HBM: x GB) + L2 (DRAM: y GB) + L3 (NVMe SSD: z GB)
+        #   Enabled · L1 (HBM: u of x GB used, KV pool p GB) + L2 (DRAM KV pool: y GB)
+        #             + L3 (NVMe SSD: z GB)
         #             + L3.5 (DRAM: a GB + CXL: b GB + NVMe SSD: c GB)
         # Capacities are the KV allocation of each layer, in decimal GB.  The
         # hero stays vendor-neutral: the setup table names the backend.
@@ -7460,8 +7464,24 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
                                                    "sglang_max_total_num_tokens"], 0), 0)
                      or _setup_gb("max_total_num_tokens"))
         _bpt = _safe_float(kv_bytes_tok_kb, 0) * 1024.0
-        _layers.append(f"L1 (HBM: {_gb(_k_gb_from_bytes(_pool_tok * _bpt))})"
-                       if _pool_tok > 0 and _bpt > 0 else "L1 (HBM)")
+        # The pool is a share of HBM, not HBM: "L1 (HBM: 112 GB)" sat above an
+        # "L1 HBM used 271 GB / 344 GB" tile and read as a contradiction.
+        # Name the device total and the KV pool separately.
+        _l1_pool = _k_gb_from_bytes(_pool_tok * _bpt) if _pool_tok > 0 and _bpt > 0 else 0.0
+        _l1_dev = hbm_total_all_gpus_gb or 0.0
+        _l1_used = hbm_used_total_gb or 0.0
+        if _l1_dev > 0 and _l1_pool > 0 and _l1_used > 0:
+            # Usage in the L1 HBM tile's own format, so the two read the same.
+            _layers.append(f"L1 (HBM: {_l1_used:,.1f} of {_gb(_l1_dev)} used, "
+                           f"KV pool {_gb(_l1_pool)})")
+        elif _l1_dev > 0 and _l1_pool > 0:
+            _layers.append(f"L1 (HBM: {_gb(_l1_dev)}, KV pool {_gb(_l1_pool)})")
+        elif _l1_pool > 0:
+            _layers.append(f"L1 (HBM KV pool: {_gb(_l1_pool)})")
+        elif _l1_dev > 0:
+            _layers.append(f"L1 (HBM: {_gb(_l1_dev)})")
+        else:
+            _layers.append("L1 (HBM)")
 
         # L2: the HiCache host allocation — hicache_host_total_tokens x KV
         # bytes.  l2_dram_capacity_gb falls back to the whole host's DRAM when
@@ -7472,7 +7492,10 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
         if _l2_gb > 0 or _gauge_max("hicache_host_used_tokens") > 0 or _safe_float(
                 _pick(sglang, ["hicache_host_used_tokens",
                                "sglang_hicache_host_used_tokens"], 0), 0) > 0:
-            _layers.append(f"L2 (DRAM: {_gb(_l2_gb)})" if _l2_gb > 0 else "L2 (DRAM)")
+            # From host tokens it is the HiCache KV pool, and says so; the
+            # fallback is the host's DRAM capacity, which is not a pool.
+            _layers.append((f"L2 (DRAM KV pool: {_gb(_l2_gb)})" if _l2_tok > 0 and _bpt > 0
+                            else f"L2 (DRAM: {_gb(_l2_gb)})") if _l2_gb > 0 else "L2 (DRAM)")
 
         # L3: local NVMe SSD on the GPU node.
         if not _remote and _be_cls != "none" and ((l3_fs_total_gb or 0) > 0 or str(_pick(setup, [
@@ -9363,8 +9386,12 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
         # weights are fixed, the KV pool is a configuration choice, and only
         # the occupied part of that pool moves with load.
         try:
-            _pool_tokens = _safe_float(_pick(sglang, ["max_total_num_tokens",
-                                                      "sglang_max_total_num_tokens"], 0), 0)
+            # The server's own gauge first, as the cache-tier line reads it;
+            # summary-only, a run without the summary key drew no KV pool
+            # here while the tier line showed one.
+            _pool_tokens = (_safe_float(_ts_col(sglang_ts, "max_total_num_tokens").get("max", 0), 0)
+                            or _safe_float(_pick(sglang, ["max_total_num_tokens",
+                                                          "sglang_max_total_num_tokens"], 0), 0))
             if _pool_tokens <= 0:
                 _pool_tokens = _safe_float(_pick(setup, ["max_total_num_tokens"], 0), 0)
             _tok_usage = _safe_float(_pick(sglang, ["token_usage", "sglang_token_usage"], 0), 0)
@@ -14136,6 +14163,27 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
               "memory node — an instance selector pointed at the wrong host "
               "returns an empty series rather than an error.")
 
+    # What the L1 HBM total is made of, from the same breakdown the "HBM
+    # composition per GPU" chart draws.  The tier line names the KV pool
+    # (112 GB on one run) and this tile the whole device use (271 GB); the
+    # split shows the first is part of the second.
+    _hbm_split_note = ""
+    try:
+        _n_g = max(int(gpu_count or 0), 1)
+        _kvp = _safe_float(_hbm_bd.get("kv_pool_gb"), 0) * _n_g
+        _wts = _safe_float(_hbm_bd.get("weights_gb"), 0) * _n_g
+        if hbm_used_total_gb > 0 and _kvp > 0 and _kvp + _wts <= hbm_used_total_gb * 1.01:
+            _oth = max(0.0, hbm_used_total_gb - _kvp - _wts)
+            _hbm_split_note = (
+                f"{_fmt_num(hbm_used_total_gb, ' GB', 1)} used = KV pool "
+                f"{_fmt_num(_kvp, ' GB', 1)} (max_total_num_tokens × KV bytes/token)"
+                + (f" + weights {_fmt_num(_wts, ' GB', 1)}" if _wts > 0 else "")
+                + (" + activations / runtime " if _wts > 0
+                   else " + weights, activations / runtime ")
+                + f"{_fmt_num(_oth, ' GB', 1)} ")
+    except Exception:
+        _hbm_split_note = ""
+
     kpi_html = (
         _kvg_tile +
         kpi_card("Cache hit",
@@ -14276,8 +14324,9 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
                   f"{_fmt_num(hbm_gb, ' GB/GPU avg', 1)} · "
                   f"{_fmt_num(hbm_total, ' GB/GPU total', 0)}"
                   f"{' (inferred; DCGM FB_TOTAL missing)' if hbm_total_inferred else ''} · "
-                  "weights + reserved KV pool + activations "
-                  "(not live KV blocks — see the “L1 KV utilization” tile)"
+                  + (_hbm_split_note or
+                     "weights + reserved KV pool + activations ")
+                  + "(not live KV blocks — see the “L1 KV utilization” tile)"
                   if hbm_total_all_gpus_gb > 0 else "per-GPU average from DCGM")) +
         kpi_card("GPU power",
                  _fmt_num(gpu_power, " W", 0),
