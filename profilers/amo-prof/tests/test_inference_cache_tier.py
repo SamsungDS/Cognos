@@ -30,12 +30,10 @@ def _with_setup(raw, **extra):
 
 def test_l35_run_lists_every_layer_with_type_and_capacity(tmp_path):
     line = _tier_line(_mk(tmp_path / "l35"))
-    assert line.startswith("Enabled · L1 (HBM total usage ")
-    # Total usage with its parts, and the KV pool on its own.
-    assert re.search(rf"L1 \(HBM total usage [\d,.]+ of [\d,]+ GB \[[^\]]+\], "
-                     rf"KV pool {re.escape(GB(196_153 * KV_BYTES))}\)", line), line
+    # Each tier's KV pool; HBM usage and its breakdown are on the L1 HBM tile.
+    assert line.startswith(f"Enabled · L1 (HBM: {GB(196_153 * KV_BYTES)}) ")
     # HiCache allocation (host-total gauge x KV bytes), not the host's 1,082 GB of DRAM.
-    assert f"+ L2 (DRAM KV pool: {GB(392_307 * KV_BYTES)})" in line
+    assert f"+ L2 (DRAM: {GB(392_307 * KV_BYTES)})" in line
     # The store reports memory and file capacity but not DRAM vs CXL.
     assert "L3.5 (memory: 537 GB [DRAM/CXL split not reported] + NVMe SSD: 2,000 GB)" in line
     assert "L3 (NVMe SSD" not in line                              # no local L3 on a remote run
@@ -56,7 +54,7 @@ def test_setup_split_that_disagrees_with_the_store_is_flagged(tmp_path):
 
 def test_local_run_shows_l3_nvme_and_no_l35(tmp_path):
     line = _tier_line(_mk(tmp_path / "file", backend="file"))
-    assert "L1 (HBM total usage " in line and "L3 (NVMe SSD: " in line
+    assert "L1 (HBM: " in line and "L3 (NVMe SSD: " in line
     assert "L3.5" not in line
 
 
