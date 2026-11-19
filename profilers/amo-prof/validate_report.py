@@ -269,7 +269,7 @@ def validate_html(html: str, label: str) -> Result:
     # The Inference Cache Tier line names every KV layer with its memory type
     # ("L1 (HBM: x GB) + ... + L3.5 (DRAM: a GB + CXL: b GB + ...)"), so a
     # report can be tied to its configuration from the header alone.
-    m_tier = re.search(r"Inference Cache Tier</b>:\s*([^<]+)", unesc)
+    m_tier = re.search(r"Inference Cache Tier(?: \(KV Pool\))?</b>:\s*([^<]+)", unesc)
     if m_tier and m_tier.group(1).strip().startswith("Enabled"):
         _line = m_tier.group(1)
         _layers = re.findall(r"(?:^|[·+]\s)(L(?:3\.5|1|2|3))\b", _line)
@@ -282,12 +282,25 @@ def validate_html(html: str, label: str) -> Result:
         # is part of HBM used and the HBM total is the tile's capacity.  The
         # line once read "L1 (HBM: 112 GB)" -- the pool -- over a tile of
         # 271 GB / 344 GB, and looked like a contradiction.
-        m_l1 = re.search(r"L1 \(HBM: (?:([\d,.]+) of )?([\d,.]+) GB(?: used)?, "
-                         r"KV pool ([\d,.]+) GB\)", _line)
+        # Current form "L1 (HBM total usage U of D GB [parts], KV pool P GB)";
+        # the earlier "L1 (HBM: U of D GB used, KV pool P GB)" and
+        # "L1 (HBM: D GB, KV pool P GB)" are still read for older reports.
+        m_l1 = re.search(r"L1 \(HBM(?: total usage)?:? (?:([\d,.]+) of )?([\d,.]+) GB(?: used)?"
+                         r"(?: \[([^\]]*)\])?, KV pool ([\d,.]+) GB\)", _line)
         _hbm_t = next((v for l, v, _ in tiles if l.strip().lower().startswith("l1 hbm used")), "")
         m_t = re.match(r"\s*([\d,.]+)\s*GB\s*/\s*([\d,.]+)\s*GB", _hbm_t)
+        if m_l1 and m_l1.group(3) and m_l1.group(1):
+            # The bracketed parts (weights + KV pool + activations/runtime) are
+            # the total, not an independent estimate of it.
+            _parts = [float(x.replace(",", "")) for x in re.findall(r"([\d,]+\.\d+)", m_l1.group(3))]
+            _tot = float(m_l1.group(1).replace(",", ""))
+            r.check(abs(sum(_parts) - _tot) <= max(0.15, 0.002 * _tot),
+                    "TILES cache-tier L1 usage parts add up to its total",
+                    f"{' + '.join(f'{p:g}' for p in _parts)} = {sum(_parts):.1f} vs {_tot:g} GB")
         if m_l1 and m_t:
-            _l1_used, dev, pool = (float(x.replace(",", "")) if x else None for x in m_l1.groups())
+            _l1_used, dev, _parts_txt, pool = (x for x in m_l1.groups())
+            _l1_used, dev, pool = (float(x.replace(",", "")) if x else None
+                                   for x in (_l1_used, dev, pool))
             used, cap = (float(x.replace(",", "")) for x in m_t.groups())
             if _l1_used is not None:
                 r.check(abs(_l1_used - used) <= max(0.1, 0.001 * used),

@@ -424,7 +424,7 @@ try:
     # it does for L2.  A remote store has no local filesystem, so the df-based
     # figure is zero and the tier was listed bare.
     import re as _re8
-    _m8 = _re8.search(r"Inference Cache Tier</b>:\s*([^<]{0,200})", _u8)
+    _m8 = _re8.search(r"Inference Cache Tier(?: \(KV Pool\))?</b>:\s*([^<]{0,200})", _u8)
     # Unit-agnostic.  The layer names its medium before the figure
     # ("L3.5 (memory: 2,000 GB ..." or "L3.5 (DRAM: x GB + CXL: y GB ...").
     # Assert the capacity is present and names its medium.

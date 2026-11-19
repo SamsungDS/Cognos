@@ -22,19 +22,22 @@ def _num(s):
 def _report(tmp_path):
     html = build_executive_summary_html(_mk(tmp_path / "r").parent, run_label="t")
     unesc = html.replace("&amp;", "&")
-    tier = re.search(r"Inference Cache Tier</b>: ([^<]+)", unesc).group(1)
+    tier = re.search(r"Inference Cache Tier \(KV Pool\)</b>: ([^<]+)", unesc).group(1)
     tile = next((v, n) for l, v, n in vr._tiles(html) if l.lower().startswith("l1 hbm used"))
     return html, tier, tile
 
 
 def test_tier_line_names_usage_device_total_and_kv_pool(tmp_path):
     _html, tier, (val, _note) = _report(tmp_path)
-    m = re.search(r"L1 \(HBM: ([\d,.]+) of ([\d,.]+) GB used, KV pool ([\d,.]+) GB\)", tier)
+    m = re.search(r"L1 \(HBM total usage ([\d,.]+) of ([\d,.]+) GB \[model weights ([\d,.]+) \+ "
+                  r"KV pool ([\d,.]+) \+ activations/runtime ([\d,.]+)\], KV pool ([\d,.]+) GB\)", tier)
     assert m, tier
     used, cap = (_num(x) for x in re.match(r"([\d,.]+) GB / ([\d,.]+) GB", val).groups())
     assert m.group(1) == val.split(" GB")[0]                  # the tile's figure, as printed
     assert abs(_num(m.group(2)) - cap) <= 1                  # same device total
-    assert _num(m.group(3)) <= used                           # the pool sits inside it
+    wts, pool_in, other, pool = (_num(m.group(i)) for i in (3, 4, 5, 6))
+    assert abs(wts + pool_in + other - used) < 0.2           # total usage = its parts
+    assert abs(pool_in - pool) < 1 and pool <= used           # KV pool shown on its own too
     assert "L2 (DRAM KV pool: " in tier
 
 
@@ -55,8 +58,10 @@ def test_validator_passes_the_report_and_catches_a_mismatch(tmp_path):
     names = lambda h: {f.split(" — ")[0] for f in vr.validate_html(h, "t").failures}  # noqa: E731
     checks = ("TILES L1 KV pool in the cache tier fits inside L1 HBM used",
               "TILES cache-tier L1 HBM total equals the L1 HBM tile's capacity",
-              "TILES cache-tier L1 HBM used equals the L1 HBM tile")
+              "TILES cache-tier L1 HBM used equals the L1 HBM tile",
+              "TILES cache-tier L1 usage parts add up to its total")
     assert not names(html) & set(checks)
-    bad = (re.sub(r"L1 \(HBM: [\d,.]+ of [\d,.]+ GB used, KV pool [\d,.]+ GB\)",
-                  "L1 (HBM: 1.0 of 999 GB used, KV pool 9,999 GB)", html, count=1))
+    bad = (re.sub(r"L1 \(HBM total usage [\d,.]+ of [\d,.]+ GB \[[^\]]*\], KV pool [\d,.]+ GB\)",
+                  "L1 (HBM total usage 1.0 of 999 GB [model weights 5.0 + KV pool 9,999.0 "
+                  "+ activations/runtime 1.0], KV pool 9,999 GB)", html, count=1))
     assert set(checks) <= names(bad)

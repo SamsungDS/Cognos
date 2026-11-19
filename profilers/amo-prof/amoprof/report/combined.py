@@ -7433,6 +7433,46 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
         or _safe_float(_pick(sglang, ["hicache_host_used_tokens",
                                       "sglang_hicache_host_used_tokens"], 0), 0) > 0
         or _safe_float(_pick(setup, ["HiCache ratio", "hicache_ratio"], 0), 0) > 0)
+    def _compute_hbm_breakdown() -> dict:
+        """Weights / KV pool / remainder split, shared by the cache-tier line,
+        the HBM composition chart and the L1 HBM tile."""
+        # The server's own gauge first, as the cache-tier line reads it;
+        # summary-only, a run without the summary key drew no KV pool
+        # here while the tier line showed one.
+        _pool_tokens = (_safe_float(_ts_col(sglang_ts, "max_total_num_tokens").get("max", 0), 0)
+                        or _safe_float(_pick(sglang, ["max_total_num_tokens",
+                                                      "sglang_max_total_num_tokens"], 0), 0))
+        if _pool_tokens <= 0:
+            _pool_tokens = _safe_float(_pick(setup, ["max_total_num_tokens"], 0), 0)
+        _tok_usage = _safe_float(_pick(sglang, ["token_usage", "sglang_token_usage"], 0), 0)
+        _kv_used_tok = _safe_float(_pick(sglang, ["kv_used_tokens", "num_used_tokens"], 0), 0)
+        _w_dtype = 1 if "fp8" in str(_pick(setup, ["Quantization", "quantization",
+                                                   "dtype"], "")).lower() else 2
+        _params_b = _safe_float(_pick(setup, ["params_b", "Params B", "model_params_b"], 0), 0)
+        if _params_b <= 0:
+            # A size token in the model name is only usable if it is
+            # plausible against the device: "gpt-oss-120b" on 40 GB cards
+            # would otherwise draw a 120 GB weights band on a 40 GB GPU.
+            _m_size = re.search(r"(?<!\d)(\d+(?:\.\d+)?)\s*b(?![a-z])",
+                                str(_model_name or "").lower())
+            if _m_size:
+                _cand = _safe_float(_m_size.group(1), 0)
+                _per_gpu_w = _cand * (1 if _w_dtype == 1 else 2) / max(tp_count or 1.0, 1.0)
+                if 0 < _per_gpu_w <= _k_gb_from_gib(_safe_float(_gpu_cfg.get("hbm_per_gpu_gb", 0), 0)) or \
+                   (0 < _per_gpu_w <= 400):
+                    _params_b = _cand
+        _hbm_res = _resolve_gpu_hbm(gpu, setup, _gpu_cfg)
+        return _k_resolve_hbm_breakdown(
+            hbm=_hbm_res, kv={"kb": kv_bytes_tok_kb},
+            max_total_tokens=_pool_tokens, token_usage=_tok_usage,
+            used_tokens=_kv_used_tok, params_b=_params_b,
+            weight_dtype_bytes=_w_dtype, tp_size=tp_count or 1.0)
+
+    try:
+        _hbm_bd = _compute_hbm_breakdown() or {}
+    except Exception:
+        _hbm_bd = {}
+
     if _enabled_truthy or (isinstance(cache_enabled, str) and "+" in cache_enabled) \
             or _tier_evidence:
         # Every KV-cache layer this run has, with the memory type behind it
@@ -7470,10 +7510,22 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
         _l1_pool = _k_gb_from_bytes(_pool_tok * _bpt) if _pool_tok > 0 and _bpt > 0 else 0.0
         _l1_dev = hbm_total_all_gpus_gb or 0.0
         _l1_used = hbm_used_total_gb or 0.0
+        # Weights from the shared breakdown (per GPU x the tile's GPU count);
+        # the remainder makes the parts add up to the measured total.
+        _l1_wts = _safe_float((_hbm_bd or {}).get("weights_gb"), 0) * max(int(gpu_count or 0), 1)
         if _l1_dev > 0 and _l1_pool > 0 and _l1_used > 0:
             # Usage in the L1 HBM tile's own format, so the two read the same.
-            _layers.append(f"L1 (HBM: {_l1_used:,.1f} of {_gb(_l1_dev)} used, "
-                           f"KV pool {_gb(_l1_pool)})")
+            if _l1_pool + _l1_wts <= _l1_used * 1.01:
+                _parts = ((f"model weights {_l1_wts:,.1f} + " if _l1_wts > 0 else "")
+                          + f"KV pool {_l1_pool:,.1f} + "
+                          + ("activations/runtime " if _l1_wts > 0
+                             else "weights, activations/runtime ")
+                          + f"{max(0.0, _l1_used - _l1_pool - _l1_wts):,.1f}")
+                _layers.append(f"L1 (HBM total usage {_l1_used:,.1f} of {_gb(_l1_dev)} "
+                               f"[{_parts}], KV pool {_gb(_l1_pool)})")
+            else:
+                _layers.append(f"L1 (HBM total usage {_l1_used:,.1f} of {_gb(_l1_dev)}, "
+                               f"KV pool {_gb(_l1_pool)})")
         elif _l1_dev > 0 and _l1_pool > 0:
             _layers.append(f"L1 (HBM: {_gb(_l1_dev)}, KV pool {_gb(_l1_pool)})")
         elif _l1_pool > 0:
@@ -7585,7 +7637,7 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
                                      + (f" ⚠ sources disagree: {page_sz_conflict}"
                                         if page_sz_conflict else "")),
         ("mem_fraction_static",      str(mem_frac)),
-        ("Inference Cache Tier",     _cache_tier_label),
+        ("Inference Cache Tier (KV Pool)", _cache_tier_label),
         ("L3 filesystem",            _fs_label_full),
         ("Collection window",        window_str),
     ]
@@ -9386,37 +9438,8 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
         # weights are fixed, the KV pool is a configuration choice, and only
         # the occupied part of that pool moves with load.
         try:
-            # The server's own gauge first, as the cache-tier line reads it;
-            # summary-only, a run without the summary key drew no KV pool
-            # here while the tier line showed one.
-            _pool_tokens = (_safe_float(_ts_col(sglang_ts, "max_total_num_tokens").get("max", 0), 0)
-                            or _safe_float(_pick(sglang, ["max_total_num_tokens",
-                                                          "sglang_max_total_num_tokens"], 0), 0))
-            if _pool_tokens <= 0:
-                _pool_tokens = _safe_float(_pick(setup, ["max_total_num_tokens"], 0), 0)
-            _tok_usage = _safe_float(_pick(sglang, ["token_usage", "sglang_token_usage"], 0), 0)
-            _kv_used_tok = _safe_float(_pick(sglang, ["kv_used_tokens", "num_used_tokens"], 0), 0)
-            _w_dtype = 1 if "fp8" in str(_pick(setup, ["Quantization", "quantization",
-                                                       "dtype"], "")).lower() else 2
-            _params_b = _safe_float(_pick(setup, ["params_b", "Params B", "model_params_b"], 0), 0)
-            if _params_b <= 0:
-                # A size token in the model name is only usable if it is
-                # plausible against the device: "gpt-oss-120b" on 40 GB cards
-                # would otherwise draw a 120 GB weights band on a 40 GB GPU.
-                _m_size = re.search(r"(?<!\d)(\d+(?:\.\d+)?)\s*b(?![a-z])",
-                                    str(_model_name or "").lower())
-                if _m_size:
-                    _cand = _safe_float(_m_size.group(1), 0)
-                    _per_gpu_w = _cand * (1 if _w_dtype == 1 else 2) / max(tp_count or 1.0, 1.0)
-                    if 0 < _per_gpu_w <= _k_gb_from_gib(_safe_float(_gpu_cfg.get("hbm_per_gpu_gb", 0), 0)) or \
-                       (0 < _per_gpu_w <= 400):
-                        _params_b = _cand
-            _hbm_res = _resolve_gpu_hbm(gpu, setup, _gpu_cfg)
-            _hbm_bd = _k_resolve_hbm_breakdown(
-                hbm=_hbm_res, kv={"kb": kv_bytes_tok_kb},
-                max_total_tokens=_pool_tokens, token_usage=_tok_usage,
-                used_tokens=_kv_used_tok, params_b=_params_b,
-                weight_dtype_bytes=_w_dtype, tp_size=tp_count or 1.0)
+            # Computed before the cache-tier line; the chart draws the same split.
+            _hbm_bd = _hbm_bd or _compute_hbm_breakdown()
             _bd_svg = _amoprof_exec_svg_hbm_breakdown(_hbm_bd)
             if _bd_svg:
                 _bd_notes = [
@@ -15111,7 +15134,7 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
     <b>Runtime</b>: {_html.escape(str(runtime))} &nbsp;·&nbsp;
     <b>GPU</b>: {_html.escape(str(gpu_desc))} (TP={_html.escape(tp_size)})<br>
     {f"<b>Window</b>: {_html.escape(window_str)} &nbsp;·&nbsp; " if window_str else ""}
-    <b>Inference Cache Tier</b>: {_html.escape(_cache_tier_label)}
+    <b>Inference Cache Tier (KV Pool)</b>: {_html.escape(_cache_tier_label)}
   </div>
   <!-- Telemetry-source availability badges removed from the Executive header:
        they reported collector coverage rather than a result about the run, and
