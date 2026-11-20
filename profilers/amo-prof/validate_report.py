@@ -294,6 +294,43 @@ def validate_html(html: str, label: str) -> Result:
                     "CHARTS HBM composition bands sum to device capacity",
                     f"{' + '.join(f'{b:g}' for b in bands)} = {sum(bands):.1f} GB vs {dev:g} GB")
 
+    # The KV tier-cost card prints one calculation: the formula box's operands
+    # multiply out to its results, and the tiles show those same results.
+    # The formula once printed the cached-token count while the tiles had
+    # used total context tokens, so text and tiles disagreed by 1.29x.
+    i = unesc.find('class="kvtc-formula"')
+    if i >= 0:
+        _code = _html.unescape(unesc[i:unesc.find("</code>", i)])
+        _ms = {"µs": 1e-3, "ms": 1.0, "s": 1e3}
+        _from = {}
+        for mm in re.finditer(r"From (.+?)\s+: ([\d,]+) × ([\d.]+) (µs|ms)\s+=\s+([\d.]+) (ms|s)", _code):
+            name = mm.group(1).strip()
+            n, c = float(mm.group(2).replace(",", "")), float(mm.group(3)) * _ms[mm.group(4)]
+            res = float(mm.group(5)) * _ms[mm.group(6)]
+            _from[name] = res
+            r.check(abs(n * c - res) <= max(0.011, 0.01 * res),
+                    f"TILES tier cost '{name}' per-request = mean cached × per-token",
+                    f"{n:,.0f} × {c:g} ms = {n * c:.3f} ms vs printed {res:g} ms")
+        m_mean = re.search(r"=\s*[\d,]+ / [\d,]+\s+=\s+([\d,]+)", _code)
+        m_tile = re.search(r'data-tier="mean".*?font-family:monospace">([\d,]+)<', unesc, re.S)
+        if m_mean and m_tile:
+            r.check(m_mean.group(1) == m_tile.group(1),
+                    "TILES tier cost mean cached tokens/request agrees in tile and formula",
+                    f"tile {m_tile.group(1)} vs formula {m_mean.group(1)}")
+        _one = r"(?:(?!kvtc-tile).)*?"     # stay inside one tile
+        for mt in re.finditer(r'data-tier="(L[\d.]+)"' + _one + r'margin-bottom:3px">'
+                              r'([^<]+) read cost<' + _one + r'per request: ([\d.]+) (ms|s)<',
+                              unesc, re.S):
+            name = _html.unescape(mt.group(2))
+            if name in _from:
+                v = float(mt.group(3)) * _ms[mt.group(4)]
+                r.check(abs(v - _from[name]) <= max(0.011, 0.005 * v),
+                        f"TILES tier cost '{name}' tile matches the formula",
+                        f"tile {v:g} ms vs formula {_from[name]:g} ms")
+        r.warn('data-selfcheck="mismatch"' in unesc,
+               "TILES tier cost actual mix does not reproduce the observed TTFT",
+               "cache read at the stated bandwidths exceeds the observed TTFT")
+
     # ---- CROSSTAB ----------------------------------------------------------
     tabs = _tabs(html)
     # Latency prints one way, like the KPI tiles (6730 ms): no thousands

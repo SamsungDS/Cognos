@@ -47,6 +47,8 @@ try:
         resolve_kv_bytes_per_token as _k_resolve_kv,
         window_counter_delta as _k_window_counter_delta,
         token_reuse_density as _k_token_reuse_density,
+        kv_tier_read_cost as _k_kv_tier_read_cost,
+        gpu_hbm_bandwidth_gbs as _k_gpu_hbm_bw, pcie_bandwidth_gbs as _k_pcie_bw,
         resolve_latency_percentile as _k_resolve_pct,
         vet_device_bw_peak as _k_vet_bw, vet_queue_depth as _k_vet_qd,
         counter_window_total as _k_counter_total,
@@ -67,6 +69,8 @@ except Exception:  # pragma: no cover - standalone/bundled execution
         resolve_kv_bytes_per_token as _k_resolve_kv,
         window_counter_delta as _k_window_counter_delta,
         token_reuse_density as _k_token_reuse_density,
+        kv_tier_read_cost as _k_kv_tier_read_cost,
+        gpu_hbm_bandwidth_gbs as _k_gpu_hbm_bw, pcie_bandwidth_gbs as _k_pcie_bw,
         resolve_latency_percentile as _k_resolve_pct,
         vet_device_bw_peak as _k_vet_bw, vet_queue_depth as _k_vet_qd,
         counter_window_total as _k_counter_total,
@@ -7884,9 +7888,10 @@ class Metrics:
     nvme_device_capacity_gb: float = 0.0  # NVMe device total raw capacity (GB)
     kv_l1_capacity_tokens: int = 0    # L1 HBM pool capacity (tokens)
     kv_l2_capacity_tokens: int = 0    # L2 DRAM pool capacity (tokens)
-    kv_l1_bw_gbs: float = 2000.0      # L1 bandwidth: A100 HBM2e GB/s
-    kv_l2_bw_gbs: float = 200.0       # L2 bandwidth: AMD EPYC DDR4 GB/s
-    kv_l3_bw_gbs: float = 3.5         # L3 (local storage) bandwidth: NVMe sequential read GB/s
+    kv_l1_bw_gbs: float = 0.0         # L1 read capability: HBM spec per GPU x TP (GB/s)
+    kv_l2_bw_gbs: float = 0.0         # L2->L1 capability: PCIe spec per GPU x TP (GB/s)
+    kv_l3_bw_gbs: float = 0.0         # L3 / L3.5 -> L2 capability, from setup only (GB/s)
+    kv_tier_cost: dict = field(default_factory=dict)  # one calculation, rendered everywhere
     kv_l1_read_lat_ms: float = 0      # ms to read one token's KV from L1 HBM
     kv_l2_read_lat_ms: float = 0      # ms to read one token's KV from L2 DRAM
     kv_l3_read_lat_ms: float = 0      # ms to read one token's KV from L3
@@ -8249,6 +8254,117 @@ class Metrics:
     power_ts: pd.DataFrame = field(default_factory=pd.DataFrame)
     nvme_ts: pd.DataFrame = field(default_factory=pd.DataFrame)
     vmstat_ts: pd.DataFrame = field(default_factory=pd.DataFrame)
+
+
+_KV_L3_BW_KEYS = ("L3 read GB/s", "L3 read bandwidth GB/s", "l3_read_gbs")
+_KV_L35_BW_KEYS = ("L3.5 link GB/s", "L3.5 link bandwidth GB/s", "l35_link_gbs")
+
+
+def _setup_float(setup: dict, keys) -> float:
+    for k in keys:
+        v = (setup or {}).get(k)
+        try:
+            f = float(str(v).replace(",", "").split()[0]) if v not in (None, "") else 0.0
+        except (TypeError, ValueError, IndexError):
+            f = 0.0
+        if f > 0:
+            return f
+    return 0.0
+
+
+def _resolve_kv_tier_cost(m, data, *, sg_ts_df, l1_cap, l2_cap, l2_used, l3_resident_gb):
+    """Per-tier KV read cost, computed once into m.kv_tier_cost.
+
+    Bandwidths are capabilities of the path a cached token takes back to the
+    GPU, never a utilisation reading:
+      L1          HBM spec of the GPU model, one HBM per TP rank
+      L2 -> L1    PCIe link spec of the GPU, one link per TP rank
+      L3 -> L2    local storage read GB/s from setup ("L3 read GB/s")
+      L3.5 -> L2  network link GB/s from setup ("L3.5 link GB/s")
+    A tier whose capability is not known is shown as omitted, not guessed.
+    Weights are resident tokens (capped at capacity); the request count is
+    the window delta the TTFT mean is computed from.
+    """
+    setup = getattr(m, "setup_details", {}) or {}
+    gcfg = data.get("gpu_config") if isinstance(data.get("gpu_config"), dict) else {}
+    kvb = float(m.kv_bytes_per_token or 0)
+    try:
+        tp = int(float(str(m.setup_tp_size).split()[0]))
+    except (TypeError, ValueError, IndexError):
+        tp = 0
+    tp_note = "" if tp > 0 else "TP size unknown — treated as 1"
+    tp = max(tp, 1)
+
+    gpu_name = str(gcfg.get("gpu_name") or setup.get("GPU") or "")
+    gpu_mem = float(gcfg.get("hbm_per_gpu_gb")
+                    or _setup_float(setup, ("GPU Memory per Device GB",)) or 0)
+    hbm_bw, hbm_lbl = _k_gpu_hbm_bw(gpu_name, gpu_mem)
+    tiers = [{"key": "L1", "name": "L1 HBM", "path": "HBM → GPU",
+              "bw_gbs": hbm_bw, "bw_label": f"{hbm_lbl} spec" if hbm_lbl else "",
+              "parallel": True, "resident_tokens": float(m.kv_l1_hbm_tokens or 0),
+              "capacity_tokens": float(l1_cap or 0),
+              "reason": "" if hbm_bw else
+              f"HBM bandwidth of GPU model '{gpu_name or 'unknown'}' is not known"}]
+
+    if (l2_cap or 0) > 0 or (l2_used or 0) > 0:
+        _gl = gcfg.get("gpus")
+        g0 = _gl[0] if isinstance(_gl, list) and _gl and isinstance(_gl[0], dict) else {}
+        pc_bw, pc_lbl = _k_pcie_bw(g0.get("pcie_gen_max"), g0.get("pcie_width_max"))
+        tiers.append({"key": "L2", "name": "L2 host DRAM", "path": "host DRAM → HBM over PCIe",
+                      "bw_gbs": pc_bw, "bw_label": pc_lbl, "parallel": True,
+                      "resident_tokens": float(l2_used or 0),
+                      "capacity_tokens": float(l2_cap or 0),
+                      "reason": "" if pc_bw else "PCIe generation / width not in gpu_config.json"})
+
+    cls = str(getattr(m, "l3_backend_class", "") or "").lower()
+    l35_avail = bool(getattr(m, "kv_l35_available", False))
+    if cls in ("remote_mooncake", "remote_storage") or l35_avail:
+        bw = _setup_float(setup, _KV_L35_BW_KEYS)
+        cap_gb = float(getattr(m, "kv_l35_capacity_gb", 0) or 0)
+        tiers.append({"key": "L3.5",
+                      "name": "L3.5 Mooncake" if (cls == "remote_mooncake" or l35_avail)
+                      else "L3.5 remote storage",
+                      "path": "remote store → host DRAM over the network",
+                      "bw_gbs": bw, "bw_label": "setup “L3.5 link GB/s”" if bw else "",
+                      "parallel": False,
+                      "resident_tokens": (float(getattr(m, "kv_l35_used_gb", 0) or 0) * 1e9 / kvb
+                                          if kvb else 0.0),
+                      "capacity_tokens": cap_gb * 1e9 / kvb if kvb else 0.0,
+                      "reason": "" if bw else
+                      "network link bandwidth not given — add “L3.5 link GB/s” to the setup file"})
+    elif bool(getattr(m, "l3_configured", False)) and cls != "host_dram_only":
+        bw = _setup_float(setup, _KV_L3_BW_KEYS)
+        cap_gb = float(getattr(m, "kv_l3_capacity_gb", 0) or 0)
+        tiers.append({"key": "L3", "name": "L3 SSD", "path": "local SSD → host DRAM",
+                      "bw_gbs": bw, "bw_label": "setup “L3 read GB/s”" if bw else "",
+                      "parallel": False,
+                      "resident_tokens": float(l3_resident_gb or 0) * 1e9 / kvb if kvb else 0.0,
+                      "capacity_tokens": cap_gb * 1e9 / kvb if kvb else 0.0,
+                      "reason": "" if bw else
+                      "storage read bandwidth not given — add “L3 read GB/s” to the setup file"})
+
+    requests = 0.0
+    if isinstance(sg_ts_df, pd.DataFrame) and not sg_ts_df.empty:
+        requests = float(_k_window_counter_delta(sg_ts_df.to_dict("records"),
+                                                 ["time_to_first_token_seconds_count"]) or 0)
+    cached = float(getattr(m, "reuse_reused_tokens", 0) or 0)
+
+    res = _k_kv_tier_read_cost(kv_bytes_per_token=kvb, tp=tp, tiers=tiers,
+                               cached_tokens=cached, requests=requests,
+                               ttft_ms=float(m.ttft_ms or 0))
+    res["tp_note"] = tp_note
+    res["gpu_name"] = gpu_name
+    m.kv_tier_cost = res
+
+    # Flat fields for the compare JSON and older readers: the same values.
+    by = {t["key"]: t for t in res["tiers"]}
+    l3 = by.get("L3") or by.get("L3.5") or {}
+    for i, t in (("1", by.get("L1", {})), ("2", by.get("L2", {})), ("3", l3)):
+        setattr(m, f"kv_l{i}_bw_gbs", float(t.get("eff_bw_gbs", 0) or 0))
+        setattr(m, f"kv_l{i}_read_lat_ms", float(t.get("per_token_ms", 0) or 0))
+        setattr(m, f"kv_l{i}_cost_per_req_ms", round(float(t.get("per_request_ms", 0) or 0), 3))
+        setattr(m, f"kv_ttft_l{i}_ms", round(float(t.get("ttft_ms", 0) or 0), 1))
+    m.kv_weighted_lat_ms = float(res["weighted_per_token_ms"])
 
 
 def extract_metrics(data: dict) -> Metrics:
@@ -9949,54 +10065,12 @@ def extract_metrics(data: dict) -> Metrics:
         except Exception:
             pass
 
-    # ── Per-tier read latency per token ───────────────────────────────────────
-    # KV read time = kv_bytes_per_token / tier_bandwidth
-    # Bandwidth constants (overridable via sglang_summary if reported)
-    l1_bw = float(sg_sum_raw.get("hw_hbm_bw_gbs",   m.kv_l1_bw_gbs))  # GB/s
-    l2_bw = float(sg_sum_raw.get("hw_dram_bw_gbs",  m.kv_l2_bw_gbs))
-    l3_bw = float(sg_sum_raw.get("hw_nvme_bw_gbs",  m.kv_l3_bw_gbs))
-    # Use measured DRAM BW if available from AMDuProf
-    if m.dram_total_bw_gbs > 0:
-        l2_bw = m.dram_total_bw_gbs
-    m.kv_l1_bw_gbs = l1_bw
-    m.kv_l2_bw_gbs = l2_bw
-    m.kv_l3_bw_gbs = l3_bw
-
-    kv_bytes = m.kv_bytes_per_token if m.kv_bytes_per_token > 0 else 327680
-    kv_gb    = kv_bytes / 1e9
-
-    # Use 7 decimals so models with small per-token KV (e.g. gpt-oss-120b at
-    # 72 KB/tok yields ~36 ns at L1) don't round to 0.0000 ms. A zero here
-    # cascades into ZeroDivisionError in the HTML renderer (kv_l2/kv_l1 ratio).
-    m.kv_l1_read_lat_ms = round(kv_gb / l1_bw * 1000, 7) if l1_bw > 0 else 0.0
-    m.kv_l2_read_lat_ms = round(kv_gb / l2_bw * 1000, 7) if l2_bw > 0 else 0.0
-    m.kv_l3_read_lat_ms = round(kv_gb / l3_bw * 1000, 7) if l3_bw > 0 else 0.0
-
-    # ── Total KV read cost for a full context (all tokens × per-token cost) ───
-    ctx_tokens = max(m.kv_active_tokens,
-                     m.prefill_cache_tokens + m.prefill_compute_tokens, 1)
-    m.kv_l1_cost_per_req_ms = round(ctx_tokens * m.kv_l1_read_lat_ms, 1)
-    m.kv_l2_cost_per_req_ms = round(ctx_tokens * m.kv_l2_read_lat_ms, 1)
-    m.kv_l3_cost_per_req_ms = round(ctx_tokens * m.kv_l3_read_lat_ms, 1)
-
-    # ── TTFT estimates by tier (cache read dominates prefill TTFT) ────────────
-    # TTFT = attention_compute_time + KV_read_time_for_cached_tokens
-    # Attention compute is fixed; KV read tier changes the cached-token component
-    cached  = max(m.prefill_cache_tokens, 1)
-    compute = max(m.prefill_compute_tokens, 1)
-    # Measured TTFT = compute_ttft + l1_cache_read_time (baseline)
-    compute_ttft_ms = max(m.ttft_ms - cached * m.kv_l1_read_lat_ms, 0) if m.ttft_ms > 0 else 0
-    m.kv_ttft_l1_ms = round(compute_ttft_ms + cached * m.kv_l1_read_lat_ms, 1)
-    m.kv_ttft_l2_ms = round(compute_ttft_ms + cached * m.kv_l2_read_lat_ms, 1)
-    m.kv_ttft_l3_ms = round(compute_ttft_ms + cached * m.kv_l3_read_lat_ms, 1)
-
-    # ── Weighted average latency given actual tier distribution ───────────────
-    total_kv = max(l1_used + l2_used + l3_used, 1)
-    m.kv_weighted_lat_ms = round(
-        (l1_used * m.kv_l1_read_lat_ms +
-         l2_used * m.kv_l2_read_lat_ms +
-         l3_used * m.kv_l3_read_lat_ms) / total_kv, 4
-    )
+    # ── Per-tier read cost ────────────────────────────────────────────────────
+    # Computed at the end of this function, once the L3 / L3.5 backend has
+    # been finally resolved (see _resolve_kv_tier_cost).  The L3 residency is
+    # the KV store's own size on disk (du), not a cumulative backup counter.
+    _kvtc_l1_cap, _kvtc_l2_cap, _kvtc_l2_used = l1_cap, l2_cap, l2_used
+    _kvtc_l3_resident_gb = float(_du_used_gb or 0)
 
     # ── HBM bandwidth — derive from TPOT + model architecture ────────────────
     # A100 40GB HBM2e peak BW = 2000 GB/s; nsys HBM metric not reliably sampled.
@@ -12736,6 +12810,13 @@ def extract_metrics(data: dict) -> Metrics:
             except Exception:
                 pass
 
+    try:
+        _resolve_kv_tier_cost(m, data, sg_ts_df=sg_ts_df, l1_cap=_kvtc_l1_cap,
+                              l2_cap=_kvtc_l2_cap, l2_used=_kvtc_l2_used,
+                              l3_resident_gb=_kvtc_l3_resident_gb)
+    except Exception as _e_kvtc:
+        m.kv_tier_cost = {"error": str(_e_kvtc)}
+
     return m
 
 # ── Bottleneck scoring ────────────────────────────────────────────────────────
@@ -15459,6 +15540,153 @@ def chart_kv_analysis(m: "Metrics") -> str:
 
 
 
+def _kvtc_fmt_tok(ms: float) -> str:
+    """Per-token cost: µs below 1 ms, ms above."""
+    return f"{ms * 1000:.3f} µs" if ms < 1.0 else f"{ms:.3f} ms"
+
+
+def _kvtc_fmt_req(ms: float) -> str:
+    """Per-request time: ms below 10 s, s above (no thousands separator)."""
+    return f"{ms:.2f} ms" if ms < 10_000 else f"{ms / 1000:.1f} s"
+
+
+def kv_tier_cost_section_html(m: "Metrics", chart_html: str = "") -> str:
+    """The "KV$ Per Cache Tier" card body, rendered only from m.kv_tier_cost.
+
+    The narrative, the tiles and the formula box all print the same values,
+    and the formula box ends with a self-check that the actual tier mix
+    reproduces the observed TTFT.
+    """
+    e = html.escape
+    r = getattr(m, "kv_tier_cost", {}) or {}
+    tiers = r.get("tiers") or []
+    if not tiers:
+        why = e(str(r.get("error") or "no KV bytes/token or tier data in this run"))
+        return f'<div style="font-size:11px;color:#64748b">Tier cost not computed — {why}.</div>'
+    kvb = r["kv_bytes_per_token"]
+    tp = r["tp"]
+    mean = r["mean_cached_per_request"]
+    costed = [t for t in tiers if t["per_token_ms"] > 0]
+    omitted = [t for t in tiers if t["per_token_ms"] <= 0]
+    l1 = next((t for t in costed if t["key"] == "L1"), None)
+    obs = r["observed_ttft_ms"]
+
+    def _rel(t):
+        return (f" ({t['per_token_ms'] / l1['per_token_ms']:,.0f}× L1)"
+                if l1 is not None and t is not l1 and l1["per_token_ms"] > 0 else "")
+
+    def _bw(t):
+        lk = f" × {t['links']:g} links (TP)" if t["links"] > 1 else " (one link)"
+        return f"{t['bw_gbs']:g} GB/s{lk}"
+
+    # ---- narrative, generated from the computed values -------------------
+    parts = [f"{e(t['name'])} {_kvtc_fmt_tok(t['per_token_ms'])}{_rel(t)}" for t in costed]
+    narr = (f"Reading one token's KV ({_k_kb_from_bytes(kvb):.0f} KB) back to the GPU costs "
+            + ", ".join(parts) + ".")
+    if r["requests"] > 0:
+        narr += (f" In this window each request reused on average <b>{mean:,.0f}</b> cached prompt "
+                 f"tokens ({r['cached_tokens']:,.0f} cached tokens over {r['requests']:,.0f} requests).")
+        if obs > 0 and costed:
+            narr += (f" With the measured tier mix that cache read is "
+                     f"<b>{_kvtc_fmt_req(r['actual_cache_ms'])}</b> of the observed "
+                     f"{_kvtc_fmt_req(obs)} mean TTFT; the cards below show the TTFT if every "
+                     f"cached token had come from one tier.")
+    else:
+        narr += " No requests were counted in the window, so no per-request cost is shown."
+    for t in omitted:
+        narr += f" <b>{e(t['name'])}</b> is omitted: {e(t['reason'])}."
+    if r.get("tp_note"):
+        narr += f" {e(r['tp_note'])}."
+
+    # ---- tiles -----------------------------------------------------------
+    def _tile(key, label, value, note, bg="#f8fafc", bd="#e2e8f0", fg="#334155"):
+        return (f'<div class="kvtc-tile" data-tier="{e(key)}" style="background:{bg};border:1px solid {bd};'
+                f'border-radius:8px;padding:12px"><div style="font-size:10px;color:{fg};font-weight:700;'
+                f'text-transform:uppercase;margin-bottom:3px">{label}</div>'
+                f'<div style="font-size:20px;font-weight:800;color:{fg};font-family:monospace">{value}</div>'
+                f'<div style="font-size:10px;color:#475569">{note}</div></div>')
+    _STY = {"L1": ("#eef2ff", "#c7d2fe", "#4338ca"), "L2": ("#f0fdf4", "#bbf7d0", "#047857"),
+            "L3": ("#fff7ed", "#fed7aa", "#9a3412"), "L3.5": ("#f0f9ff", "#bae6fd", "#0369a1")}
+    tiles = []
+    for t in tiers:
+        sty = _STY.get(t["key"], ("#f8fafc", "#e2e8f0", "#334155"))
+        if t["per_token_ms"] > 0:
+            cap = (f" of {t['capacity_tokens']:,.0f} cap" if t.get("capacity_tokens") else "")
+            note = (f"{e(t['path'])} · {_bw(t)} = {t['eff_bw_gbs']:g} GB/s · {e(t['bw_label'])}<br>"
+                    f"resident {t['resident_tokens']:,.0f} tokens{cap} ({t['share'] * 100:.1f}% of mix)<br>"
+                    f"per request: {_kvtc_fmt_req(t['per_request_ms'])}")
+            tiles.append(_tile(t["key"], f"{e(t['name'])} read cost",
+                               f"{_kvtc_fmt_tok(t['per_token_ms'])}<span style=\"font-size:11px\"> /token</span>",
+                               note, *sty))
+        else:
+            tiles.append(_tile(t["key"], f"{e(t['name'])} read cost", "omitted",
+                               f"{e(t['path'])}<br>{e(t['reason'])}", *sty))
+    tiles.append(_tile("mean", "Mean cached tokens / request", f"{mean:,.0f}",
+                       f"{r['cached_tokens']:,.0f} cached / {r['requests']:,.0f} requests"))
+    tiles.append(_tile("weighted", "Actual-mix read cost",
+                       f"{_kvtc_fmt_tok(r['weighted_per_token_ms'])}<span style=\"font-size:11px\"> /token</span>",
+                       "weighted by resident tokens per tier"))
+    if obs > 0 and r["requests"] > 0:
+        for t in costed:
+            tiles.append(_tile(f"ttft-{t['key']}", f"TTFT if all from {e(t['key'])}",
+                               _kvtc_fmt_req(t["ttft_ms"]),
+                               f"non-cache {_kvtc_fmt_req(r['non_cache_ms'])} + "
+                               f"{_kvtc_fmt_req(t['per_request_ms'])} {e(t['key'])} read",
+                               "#fefce8", "#fde68a", "#854d0e"))
+        tiles.append(_tile("observed", "Observed TTFT (mean)", _kvtc_fmt_req(obs),
+                           "Δ time_to_first_token sum / count, this window",
+                           "#f0fdf4", "#bbf7d0", "#047857"))
+
+    # ---- formula box, from the same values -------------------------------
+    w = max((len(t["name"]) for t in tiers), default=6)
+    lines = ["Per-token read cost = KV bytes per token / (path bandwidth × parallel links)"]
+    for t in tiers:
+        if t["per_token_ms"] > 0:
+            lines.append(f"  {t['name']:<{w}} : {kvb:,.0f} B / ({t['bw_gbs']:g} GB/s × {t['links']:g} × 10⁹)"
+                         f"  =  {_kvtc_fmt_tok(t['per_token_ms'])}/token   [{t['bw_label']}; {t['path']}]")
+        else:
+            lines.append(f"  {t['name']:<{w}} : omitted — {t['reason']}")
+    lines += ["", "Mean cached tokens per request = Δ prefill_cache tokens / Δ TTFT count",
+              f"  = {r['cached_tokens']:,.0f} / {r['requests']:,.0f}  =  {mean:,.0f}", "",
+              "Cache read per request = mean cached tokens × per-token cost"]
+    for t in costed:
+        lines.append(f"  From {t['name']:<{w}} : {mean:,.0f} × {_kvtc_fmt_tok(t['per_token_ms'])}"
+                     f"  =  {_kvtc_fmt_req(t['per_request_ms'])}")
+    if costed:
+        num = " + ".join(f"{t['resident_tokens']:,.0f} × {_kvtc_fmt_tok(t['per_token_ms'])}" for t in costed)
+        den = sum(t["resident_tokens"] for t in costed)
+        lines += ["", "Actual-mix cost = Σ resident_i × cost_i / Σ resident_i   (resident tokens, capped at capacity)",
+                  f"  = ({num}) / {den:,.0f}  =  {_kvtc_fmt_tok(r['weighted_per_token_ms'])}/token"]
+    check = ""
+    if obs > 0 and r["requests"] > 0 and costed:
+        recon = r["non_cache_ms"] + r["actual_cache_ms"]
+        ok = abs(recon - obs) <= max(0.01, 1e-6 * obs)
+        lines += ["", "Non-cache TTFT = observed TTFT − mean cached × actual-mix cost",
+                  f"  = {_kvtc_fmt_req(obs)} − {mean:,.0f} × {_kvtc_fmt_tok(r['weighted_per_token_ms'])}"
+                  f"  =  {_kvtc_fmt_req(r['non_cache_ms'])}",
+                  "TTFT if all from X = non-cache TTFT + cache read per request from X", "",
+                  f"Self-check: non-cache {_kvtc_fmt_req(r['non_cache_ms'])} + actual-mix read "
+                  f"{_kvtc_fmt_req(r['actual_cache_ms'])} = {_kvtc_fmt_req(recon)} "
+                  + ("= observed TTFT ✓" if ok else f"≠ observed {_kvtc_fmt_req(obs)} ✗"
+                     " (cache read alone exceeds the observed TTFT)")]
+        check = "ok" if ok else "mismatch"
+    code = e("\n".join(lines))
+    return f"""
+  <div class="kvtc-narrative" style="font-size:11px;color:#334155;line-height:1.6;margin-bottom:14px">{narr}</div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:14px">
+    {''.join(tiles)}
+  </div>
+  {chart_html}
+  <details class="fml" style="margin-top:12px">
+    <summary>&#128208; Formula &amp; Derivation — Tier Read Cost</summary>
+    <div class="fml-body">
+      <div class="fml-src">&#128202; Capabilities: GPU HBM spec (gpu_config) · PCIe link spec (gpu_config) · L3 / L3.5 link from the setup file. Counts: SGLang window deltas.</div>
+      <code class="kvtc-formula" data-selfcheck="{check}">{code}</code>
+      <div class="fml-note">Each TP rank holds 1/TP of a token's KV and reads it over its own HBM and its own PCIe link, so those paths scale with TP; an L3 / L3.5 link is shared. Bandwidths are path capabilities, not utilisation readings. A tier whose capability is unknown is omitted rather than guessed.</div>
+    </div>
+  </details>"""
+
+
 def chart_kv_tiers(m: "Metrics") -> str:
     """KV$ per tier: distribution, per-token latency, and size-based fill/capacity.
 
@@ -15470,52 +15698,56 @@ def chart_kv_tiers(m: "Metrics") -> str:
     fig.suptitle("KV Cache — Runtime Tier Cost Analysis", fontsize=12,
                  fontweight="bold", color="#0f172a", y=1.02)
 
-    TIER_COLS  = ["L1 HBM\n(on-GPU)", "L2 DRAM\n(hicache)", "L3\n(local storage)"]
-    TIER_COLORS= ["#6366f1", "#22c55e", "#f97316"]
+    kvtc = getattr(m, "kv_tier_cost", {}) or {}
+    tiers = kvtc.get("tiers") or []
+    _COL = {"L1": "#6366f1", "L2": "#22c55e", "L3": "#f97316", "L3.5": "#0ea5e9"}
 
-    # 1. Token movement/residency distribution when counters are available
+    # 1. Resident tokens per tier: the weights of the actual-mix cost.
     ax = axes[0]; ax.set_facecolor("#f8fafc")
-    vals = [max(float(getattr(m, "kv_l1_hbm_tokens", 0) or 0), 0),
-            max(float(getattr(m, "kv_l2_dram_tokens", 0) or 0), 0),
-            max(float(getattr(m, "kv_l3_nvme_tokens", 0) or 0), 0)]
-    total = max(sum(vals), 1.0)
+    costed = [t for t in tiers if t.get("per_token_ms", 0) > 0]
+    total = sum(t["resident_tokens"] for t in costed)
     left = 0.0
-    for val, color, label in zip(vals, TIER_COLORS, TIER_COLS):
+    for t in costed:
+        val = t["resident_tokens"]
         if val > 0:
-            ax.barh(["Observed tokens"], [val], left=left, color=color, alpha=0.85,
-                    height=0.42, label=f"{label}: {val/1000:.0f}K")
+            ax.barh(["Resident tokens"], [val], left=left, color=_COL.get(t["key"], "#94a3b8"),
+                    alpha=0.85, height=0.42, label=f"{t['name']}: {val/1000:,.0f}K")
             pct = val / total * 100.0
             if pct > 5:
                 ax.text(left + val/2, 0, f"{pct:.0f}%", ha="center", va="center",
                         fontsize=9, color="#ffffff", fontweight="bold")
         left += val
-    if sum(vals) <= 0:
-        ax.text(0.5, 0.5, "Tier-token counters unavailable\nSee capacity panel for size-based fill",
+    if total <= 0:
+        ax.text(0.5, 0.5, "No resident-token measurement\nfor the costed tiers",
                 ha="center", va="center", transform=ax.transAxes, fontsize=9, color="#64748b")
-    ax.set_xlabel("Observed KV tokens (when exported)", fontsize=9, color="#475569")
-    ax.set_title("Runtime Token Distribution\nnot used as capacity %", fontsize=10, fontweight="bold")
+    ax.set_xlabel("Resident KV tokens (capped at tier capacity)", fontsize=9, color="#475569")
+    ax.set_title("Tier Mix — weights of the actual-mix cost", fontsize=10, fontweight="bold")
     if ax.get_legend_handles_labels()[0]: ax.legend(fontsize=7, loc="lower right")
     ax.tick_params(labelsize=8); ax.grid(True, axis="x", alpha=0.3, color="#e2e8f0")
     for sp in ax.spines.values(): sp.set_edgecolor("#94a3b8")
 
-    # 2. Per-token read latency by tier (log scale bar)
+    # 2. Per-token read cost by tier (log scale bar), only for costed tiers.
     ax2 = axes[1]; ax2.set_facecolor("#f8fafc")
-    lats = [max(float(getattr(m, "kv_l1_read_lat_ms", 0) or 0), 1e-6),
-            max(float(getattr(m, "kv_l2_read_lat_ms", 0) or 0), 1e-6),
-            max(float(getattr(m, "kv_l3_read_lat_ms", 0) or 0), 1e-6)]
-    bars2 = ax2.bar(TIER_COLS, lats, color=TIER_COLORS, alpha=0.85,
-                    width=0.5, edgecolor="#94a3b8", linewidth=0.5)
-    ax2.set_yscale("log")
-    for bar, val in zip(bars2, lats):
-        ax2.text(bar.get_x() + bar.get_width()/2, val * 1.8,
-                 f"{val:.4f} ms" if val < 0.1 else f"{val:.2f} ms",
-                 ha="center", va="bottom", fontsize=8.5, color="#0f172a", fontweight="bold")
-    if lats[0] > 0:
-        for i, lat in enumerate(lats[1:], 1):
-            ax2.text(i, lat * 0.45, f"{lat/lats[0]:.0f}× slower", ha="center", va="top",
-                     fontsize=8, color=TIER_COLORS[i], fontweight="bold")
-    ax2.set_ylabel("Read latency per token (ms, log scale)", fontsize=9, color="#475569")
-    ax2.set_title(f"KV Read Latency per Token\n({_k_kb_from_bytes(m.kv_bytes_per_token):.0f} KB/token)",
+    names2 = [t["name"].replace(" ", "\n", 1) for t in costed]
+    lats_us = [t["per_token_ms"] * 1000.0 for t in costed]
+    if costed:
+        bars2 = ax2.bar(names2, lats_us, color=[_COL.get(t["key"], "#94a3b8") for t in costed],
+                        alpha=0.85, width=0.5, edgecolor="#94a3b8", linewidth=0.5)
+        ax2.set_yscale("log")
+        ax2.set_ylim(min(lats_us) * 0.3, max(lats_us) * 8)   # room for the value labels
+        base = lats_us[0] if costed[0]["key"] == "L1" else 0.0
+        for i, (bar, val) in enumerate(zip(bars2, lats_us)):
+            ax2.text(bar.get_x() + bar.get_width()/2, val * 1.6, _kvtc_fmt_tok(val / 1000.0),
+                     ha="center", va="bottom", fontsize=8.5, color="#0f172a", fontweight="bold")
+            if base > 0 and i > 0:
+                ax2.text(bar.get_x() + bar.get_width()/2, val * 0.5, f"{val/base:,.0f}× L1",
+                         ha="center", va="top", fontsize=8, color="#ffffff", fontweight="bold")
+    else:
+        ax2.text(0.5, 0.5, "No tier has a known bandwidth", ha="center", va="center",
+                 transform=ax2.transAxes, fontsize=9, color="#64748b")
+    ax2.set_ylabel("Read cost per token (µs, log scale)", fontsize=9, color="#475569")
+    ax2.set_title(f"KV Read Cost per Token, TP={kvtc.get('tp', 1):g}\n"
+                  f"({_k_kb_from_bytes(m.kv_bytes_per_token):.0f} KB/token)",
                   fontsize=10, fontweight="bold")
     ax2.tick_params(labelsize=8)
     ax2.grid(True, axis="y", alpha=0.3, color="#e2e8f0", which="both")
@@ -15531,19 +15763,33 @@ def chart_kv_tiers(m: "Metrics") -> str:
     if dram_used_gb <= 0 and not getattr(m, "dram_ts", pd.DataFrame()).empty and "used_gb" in m.dram_ts.columns:
         dram_used_gb = _k_collector_gb("used_gb", pd.to_numeric(m.dram_ts["used_gb"], errors="coerce").dropna().mean())
     dram_pct = dram_used_gb / dram_cap_gb * 100.0 if dram_cap_gb > 0 else float(getattr(m, "dram_util_pct", 0) or 0)
-    l3_cap_gb = float(getattr(m, "kv_l3_capacity_gb", 0) or 0)
-    l3_used_gb = float(getattr(m, "kv_l3_used_gb", 0) or 0)
-    l3_pct = l3_used_gb / l3_cap_gb * 100.0 if l3_cap_gb > 0 else float(getattr(m, "kv_l3_used_pct", 0) or 0)
-    names = ["HBM", "DRAM\n(hicache)", "L3\n(local storage)"]
-    pcts = [hbm_pct, dram_pct, l3_pct]
+    names = ["HBM", "DRAM\n(hicache)"]
+    pcts = [hbm_pct, dram_pct]
     labels = [f"{hbm_used_gb:.1f}/{hbm_cap_gb:.0f} GB" if hbm_cap_gb > 0 else "—",
-              f"{dram_used_gb:.1f}/{dram_cap_gb:.0f} GB" if dram_cap_gb > 0 else "—",
-              f"{l3_used_gb:.1f}/{l3_cap_gb:.0f} GB" if l3_cap_gb > 0 else "—"]
-    bars3 = ax3.bar(names, pcts, color=TIER_COLORS, alpha=0.85, width=0.45,
+              f"{dram_used_gb:.1f}/{dram_cap_gb:.0f} GB" if dram_cap_gb > 0 else "—"]
+    colors3 = [_COL["L1"], _COL["L2"]]
+    _keys = {t["key"] for t in tiers}
+    if "L3.5" in _keys:
+        l3_cap_gb = float(getattr(m, "kv_l35_capacity_gb", 0) or 0)
+        l3_used_gb = float(getattr(m, "kv_l35_used_gb", 0) or 0)
+        names.append("L3.5\n(" + next(t["name"] for t in tiers if t["key"] == "L3.5").split(" ", 1)[-1] + ")")
+        colors3.append(_COL["L3.5"])
+    else:
+        l3_cap_gb = float(getattr(m, "kv_l3_capacity_gb", 0) or 0)
+        l3_used_gb = float(getattr(m, "kv_l3_used_gb", 0) or 0)
+        names.append("L3\n(local SSD)")
+        colors3.append(_COL["L3"])
+    if "L3.5" in _keys or "L3" in _keys:
+        pcts.append(l3_used_gb / l3_cap_gb * 100.0 if l3_cap_gb > 0 else 0.0)
+        labels.append(f"{l3_used_gb:.1f}/{l3_cap_gb:.0f} GB" if l3_cap_gb > 0 else "capacity unknown")
+    else:
+        names.pop(); colors3.pop()
+    bars3 = ax3.bar(names, pcts, color=colors3, alpha=0.85, width=0.45,
                     edgecolor="#94a3b8", linewidth=0.5)
     for bar, pct, lab in zip(bars3, pcts, labels):
         ax3.text(bar.get_x() + bar.get_width()/2, min(max(pct, 0), 115) + 2,
-                 f"{pct:.1f}%\n{lab}", ha="center", va="bottom", fontsize=8.5,
+                 lab if lab == "capacity unknown" else f"{pct:.1f}%\n{lab}",
+                 ha="center", va="bottom", fontsize=8.5,
                  color="#0f172a", fontweight="bold")
     ax3.axhline(80, color="#f97316", lw=1, ls="--", alpha=0.7, label="80% pressure marker")
     ax3.axhline(100, color="#ef4444", lw=1, ls="--", alpha=0.5, label="100% capacity")
@@ -19673,88 +19919,7 @@ INT4 (0.5B): {m.kv_bytes_per_token//4:,} bytes/tok → {m.kv_hbm_max_tokens*4:,}
 <!-- KV TIER COST ANALYSIS -->
 <div class="card" style="border-color:#6366f1">
   <h2 style="color:#4f46e5">&#128451; KV$ Per Cache Tier — Runtime Cost Analysis</h2>
-  <div style="font-size:11px;color:#334155;line-height:1.6;margin-bottom:14px">
-    KV cache reads happen on every prefill step. The latency cost per token depends on
-    <b>which tier</b> holds it: L1 HBM is fast (~0.16ms/token), L2 DRAM hicache is 10&times; slower,
-    and L3 KV offload is ~570&times; slower. This section shows the actual tier distribution
-    for this run and the TTFT impact if tokens had been served from each tier.
-  </div>
-
-  <!-- Tier summary cards -->
-  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px">
-    <div style="background:#eef2ff;border:1px solid #c7d2fe;border-radius:8px;padding:12px">
-      <div style="font-size:10px;color:#4f46e5;font-weight:700;text-transform:uppercase;margin-bottom:3px">L1 HBM Tokens</div>
-      <div style="font-size:20px;font-weight:800;color:#4338ca;font-family:monospace">{m.kv_l1_hbm_tokens//1000:.0f}K</div>
-      <div style="font-size:10px;color:#475569">{m.kv_l1_fill_pct:.1f}% of {m.kv_l1_capacity_tokens//1000:.0f}K cap</div>
-      <div style="font-size:10px;color:#4f46e5;font-weight:600;margin-top:2px">{m.kv_l1_read_lat_ms*1000:.2f} µs/token</div>
-    </div>
-    <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:12px">
-      <div style="font-size:10px;color:#059669;font-weight:700;text-transform:uppercase;margin-bottom:3px">L2 DRAM Tokens</div>
-      <div style="font-size:20px;font-weight:800;color:#047857;font-family:monospace">{m.kv_l2_dram_tokens//1000:.0f}K</div>
-      <div style="font-size:10px;color:#475569">{m.kv_l2_fill_pct:.1f}% of {m.kv_l2_capacity_tokens//1000:.0f}K cap</div>
-      <div style="font-size:10px;color:#059669;font-weight:600;margin-top:2px">{m.kv_l2_read_lat_ms*1000:.2f} µs/token ({(m.kv_l2_read_lat_ms/m.kv_l1_read_lat_ms) if m.kv_l1_read_lat_ms > 0 else 0:.0f}&times; L1)</div>
-    </div>
-    <div style="background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:12px">
-      <div style="font-size:10px;color:#c2410c;font-weight:700;text-transform:uppercase;margin-bottom:3px">L3 {m.l3_storage_type} Tokens</div>
-      <div style="font-size:20px;font-weight:800;color:#9a3412;font-family:monospace">{m.kv_l3_nvme_tokens//1000:.0f}K</div>
-      <div style="font-size:10px;color:#475569">L3 KV offload</div>
-      <div style="font-size:10px;color:#c2410c;font-weight:600;margin-top:2px">{m.kv_l3_read_lat_ms:.2f} ms/token ({(m.kv_l3_read_lat_ms/m.kv_l1_read_lat_ms) if m.kv_l1_read_lat_ms > 0 else 0:.0f}&times; L1)</div>
-    </div>
-    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px">
-      <div style="font-size:10px;color:#475569;font-weight:700;text-transform:uppercase;margin-bottom:3px">Weighted Avg Latency</div>
-      <div style="font-size:20px;font-weight:800;color:#334155;font-family:monospace">{m.kv_weighted_lat_ms:.4f}<span style="font-size:11px;color:#64748b"> ms/tok</span></div>
-      <div style="font-size:10px;color:#475569">across all tiers (actual mix)</div>
-    </div>
-    <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:12px">
-      <div style="font-size:10px;color:#1d4ed8;font-weight:700;text-transform:uppercase;margin-bottom:3px">TTFT (all from L1)</div>
-      <div style="font-size:20px;font-weight:800;color:#1e40af;font-family:monospace">{m.kv_ttft_l1_ms:.0f}<span style="font-size:11px;color:#64748b"> ms</span></div>
-      <div style="font-size:10px;color:#475569">HBM-only scenario</div>
-    </div>
-    <div style="background:#fef9c3;border:1px solid #fde047;border-radius:8px;padding:12px">
-      <div style="font-size:10px;color:#a16207;font-weight:700;text-transform:uppercase;margin-bottom:3px">TTFT (all from L2)</div>
-      <div style="font-size:20px;font-weight:800;color:#854d0e;font-family:monospace">{m.kv_ttft_l2_ms/1000:.1f}<span style="font-size:11px;color:#64748b"> s</span></div>
-      <div style="font-size:10px;color:#475569">DRAM-only scenario</div>
-    </div>
-    <div style="background:#fff1f2;border:1px solid #fecdd3;border-radius:8px;padding:12px">
-      <div style="font-size:10px;color:#be123c;font-weight:700;text-transform:uppercase;margin-bottom:3px">TTFT (all from L3)</div>
-      <div style="font-size:20px;font-weight:800;color:#9f1239;font-family:monospace">{m.kv_ttft_l3_ms/1000:.0f}<span style="font-size:11px;color:#64748b"> s</span></div>
-      <div style="font-size:10px;color:#475569">NVMe-only scenario</div>
-    </div>
-    <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:12px">
-      <div style="font-size:10px;color:#059669;font-weight:700;text-transform:uppercase;margin-bottom:3px">Observed TTFT</div>
-      <div style="font-size:20px;font-weight:800;color:#047857;font-family:monospace">{m.ttft_ms:.0f}<span style="font-size:11px;color:#64748b"> ms</span></div>
-      <div style="font-size:10px;color:#475569">measured this run</div>
-    </div>
-  </div>
-
-  {img(charts.get("kv_tiers",""), "KV Tier Analysis")}
-
-  <details class="fml" style="margin-top:12px">
-    <summary>&#128208; Formula &amp; Derivation — Tier Read Latency</summary>
-    <div class="fml-body">
-      <div class="fml-src">&#128202; Derived: kv_bytes_per_token (model arch) + tier bandwidth constants + SGLang metrics</div>
-      <code>KV read latency per token  =  kv_bytes_per_token / tier_bandwidth
-
-  L1 HBM  : {m.kv_bytes_per_token:,} bytes / ({m.kv_l1_bw_gbs:.0f} GB/s × 10⁹)  =  {m.kv_l1_read_lat_ms:.4f} ms/token
-  L2 DRAM : {m.kv_bytes_per_token:,} bytes / ({m.kv_l2_bw_gbs:.1f} GB/s × 10⁹)  =  {m.kv_l2_read_lat_ms:.4f} ms/token
-  L3 : {m.kv_bytes_per_token:,} bytes / ({m.kv_l3_bw_gbs:.1f} GB/s × 10⁹)   =  {m.kv_l3_read_lat_ms:.2f} ms/token
-
-Total KV read cost for {m.prefill_cache_tokens:,} cached tokens:
-  From L1 : {m.prefill_cache_tokens:,} × {m.kv_l1_read_lat_ms:.4f} ms  =  {m.kv_l1_cost_per_req_ms:.0f} ms
-  From L2 : {m.prefill_cache_tokens:,} × {m.kv_l2_read_lat_ms:.4f} ms  =  {m.kv_l2_cost_per_req_ms:.0f} ms
-  From L3 : {m.prefill_cache_tokens:,} × {m.kv_l3_read_lat_ms:.2f} ms   =  {m.kv_l3_cost_per_req_ms/1000:.0f} s
-
-Weighted latency  =  (L1_tokens×L1_lat + L2_tokens×L2_lat + L3_tokens×L3_lat)
-                  /   (L1_tokens + L2_tokens + L3_tokens)
-                  =  {m.kv_weighted_lat_ms:.4f} ms/token
-
-Bandwidth constants:
-  L1 HBM  = {m.kv_l1_bw_gbs:.0f} GB/s  (A100 HBM2e spec)
-  L2 DRAM = {m.kv_l2_bw_gbs:.1f} GB/s  (measured via AMDuProf, or {m.dram_peak_theoretical_gbs:.0f} GB/s peak — {m.dram_peak_label or 'default'})
-  L3 = {m.kv_l3_bw_gbs:.1f} GB/s  (sequential read, /dev/{m.ssd_device} spec)</code>
-      <div class="fml-note">Token tier counts sourced from SGLang: max_total_num_tokens (L1 cap), full_token_usage×cap (L1 used), hicache_host_used/total_tokens (L2), kv_l3_storage_tokens (L3). L2 BW overridden by live AMDuProf measurement when available.</div>
-    </div>
-  </details>
+  {kv_tier_cost_section_html(m, img(charts.get("kv_tiers",""), "KV Tier Analysis"))}
 </div>
 
 <div class="card">
@@ -23173,10 +23338,10 @@ A run that moves down without moving right = TTFT improved from a non-caching op
             l2_cap             = m.kv_l2_capacity_tokens,
             l1_fill_pct        = round(m.kv_l1_fill_pct, 1),
             l2_fill_pct        = round(m.kv_l2_fill_pct, 1),
-            l1_lat_ms          = round(m.kv_l1_read_lat_ms, 4),
-            l2_lat_ms          = round(m.kv_l2_read_lat_ms, 4),
-            l3_lat_ms          = round(m.kv_l3_read_lat_ms, 4),
-            weighted_lat_ms    = round(m.kv_weighted_lat_ms, 4),
+            l1_lat_ms          = round(m.kv_l1_read_lat_ms, 7),
+            l2_lat_ms          = round(m.kv_l2_read_lat_ms, 7),
+            l3_lat_ms          = round(m.kv_l3_read_lat_ms, 7),
+            weighted_lat_ms    = round(m.kv_weighted_lat_ms, 7),
             ttft_l1_ms         = round(m.kv_ttft_l1_ms, 0),
             ttft_l2_ms         = round(m.kv_ttft_l2_ms, 0),
             ttft_l3_ms         = round(m.kv_ttft_l3_ms, 0),

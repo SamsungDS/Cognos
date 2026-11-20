@@ -865,6 +865,110 @@ def resolve_hbm_breakdown(hbm: "dict | None" = None,
 
 
 # ---------------------------------------------------------------------------
+# KV read cost per cache tier
+# ---------------------------------------------------------------------------
+#
+# Capability constants for the path each tier's KV travels to the GPU, never
+# measured utilisation: the measured DRAM traffic of a lightly loaded host
+# once stood in for L2's bandwidth and made L2 read 82x slower than HBM.
+
+# Peak HBM bandwidth per GPU, GB/s (vendor spec).  Matched in order on the
+# device name; memory size separates the A100 40 GB (HBM2) from the 80 GB
+# (HBM2e) part, which differ by 30%.
+_HBM_SPEC_GBS = (
+    (r"B200", 0, 8000.0, "B200 HBM3e"),
+    (r"GB200", 0, 8000.0, "GB200 HBM3e"),
+    (r"H200", 0, 4800.0, "H200 HBM3e"),
+    (r"H100.*(?:NVL)", 0, 3900.0, "H100 NVL HBM3"),
+    (r"H100.*PCIe", 0, 2000.0, "H100 PCIe HBM2e"),
+    (r"H100", 0, 3350.0, "H100 SXM HBM3"),
+    (r"A100", 60, 2039.0, "A100 80 GB HBM2e"),
+    (r"A100", 0, 1555.0, "A100 40 GB HBM2"),
+    (r"MI300X", 0, 5300.0, "MI300X HBM3"),
+    (r"MI250X?", 0, 3277.0, "MI250X HBM2e"),
+    (r"L40S", 0, 864.0, "L40S GDDR6"),
+    (r"A10G?\b", 0, 600.0, "A10 GDDR6"),
+    (r"L4\b", 0, 300.0, "L4 GDDR6"),
+)
+# PCIe per lane and direction, GB/s (spec, after line encoding).
+_PCIE_LANE_GBS = {3: 0.985, 4: 1.969, 5: 3.938, 6: 7.563}
+
+
+def gpu_hbm_bandwidth_gbs(gpu_name: str, mem_gb: float = 0.0) -> tuple:
+    """(GB/s, label) of the GPU's HBM spec, or (0.0, "") when not known."""
+    name = str(gpu_name or "")
+    for pat, min_mem, gbs, label in _HBM_SPEC_GBS:
+        if re.search(pat, name, re.I) and float(mem_gb or 0) >= min_mem:
+            return gbs, label
+    return 0.0, ""
+
+
+def pcie_bandwidth_gbs(gen, width) -> tuple:
+    """(GB/s, label) of one PCIe link per direction, or (0.0, "")."""
+    try:
+        g, w = int(float(gen)), int(float(width))
+    except (TypeError, ValueError):
+        return 0.0, ""
+    if g not in _PCIE_LANE_GBS or w <= 0:
+        return 0.0, ""
+    return round(_PCIE_LANE_GBS[g] * w, 1), f"PCIe Gen{g} x{w} spec"
+
+
+def kv_tier_read_cost(*, kv_bytes_per_token: float, tp: float,
+                      tiers: "list[dict]", cached_tokens: float,
+                      requests: float, ttft_ms: float) -> dict:
+    """One calculation for the tier-cost section, rendered by tiles and text.
+
+    `tiers` is a list of {"key", "name", "path", "bw_gbs", "bw_label",
+    "parallel" (bool: one link per TP rank), "resident_tokens",
+    "capacity_tokens", "reason" (why bw_gbs is 0)}.
+
+    Per-token cost = KV bytes / (bandwidth x links): with TP each rank moves
+    its 1/TP share of a token's KV over its own HBM and PCIe at the same time,
+    so those paths scale with TP; a single network link does not.
+
+    Per request: mean cached tokens per request x per-token cost.  The TTFT
+    scenarios keep the observed TTFT's non-cache part fixed:
+        non_cache = observed TTFT - mean_cached x cost(actual tier mix)
+        TTFT(all from X) = non_cache + mean_cached x cost(X)
+    so the actual mix reproduces the observed TTFT by construction.
+
+    The actual mix weights each tier by its RESIDENT tokens, capped at its
+    capacity -- never by cumulative traffic counters.
+    """
+    kvb = float(kv_bytes_per_token or 0)
+    tp = max(1.0, float(tp or 1))
+    out_tiers = []
+    for t in tiers:
+        bw = float(t.get("bw_gbs") or 0)
+        links = tp if t.get("parallel") else 1.0
+        cost_ms = kvb / (bw * links * 1e9) * 1e3 if bw > 0 and kvb > 0 else 0.0
+        res = max(0.0, float(t.get("resident_tokens") or 0))
+        cap = float(t.get("capacity_tokens") or 0)
+        if cap > 0:
+            res = min(res, cap)
+        out_tiers.append(dict(t, links=links, eff_bw_gbs=bw * links,
+                              per_token_ms=cost_ms, resident_tokens=res))
+    mean_cached = (float(cached_tokens) / float(requests)
+                   if cached_tokens and requests and requests > 0 else 0.0)
+    costed = [t for t in out_tiers if t["per_token_ms"] > 0]
+    weight = sum(t["resident_tokens"] for t in costed)
+    weighted = (sum(t["resident_tokens"] * t["per_token_ms"] for t in costed) / weight
+                if weight > 0 else (costed[0]["per_token_ms"] if costed else 0.0))
+    actual_cache_ms = mean_cached * weighted
+    non_cache_ms = max(0.0, float(ttft_ms or 0) - actual_cache_ms) if ttft_ms else 0.0
+    for t in out_tiers:
+        t["per_request_ms"] = mean_cached * t["per_token_ms"] if t["per_token_ms"] > 0 else 0.0
+        t["ttft_ms"] = (non_cache_ms + t["per_request_ms"]) if (t["per_token_ms"] > 0 and ttft_ms) else 0.0
+        t["share"] = (t["resident_tokens"] / weight) if (weight > 0 and t["per_token_ms"] > 0) else 0.0
+    return {"tiers": out_tiers, "kv_bytes_per_token": kvb, "tp": tp,
+            "cached_tokens": float(cached_tokens or 0), "requests": float(requests or 0),
+            "mean_cached_per_request": mean_cached, "weighted_per_token_ms": weighted,
+            "actual_cache_ms": actual_cache_ms, "non_cache_ms": non_cache_ms,
+            "observed_ttft_ms": float(ttft_ms or 0)}
+
+
+# ---------------------------------------------------------------------------
 # L2 (host DRAM / HiCache) residency
 # ---------------------------------------------------------------------------
 
