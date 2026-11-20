@@ -48,6 +48,7 @@ try:
         window_counter_delta as _k_window_counter_delta,
         token_reuse_density as _k_token_reuse_density,
         kv_tier_read_cost as _k_kv_tier_read_cost,
+        resolve_gpu_hbm as _k_resolve_gpu_hbm,
         gpu_hbm_bandwidth_gbs as _k_gpu_hbm_bw, pcie_bandwidth_gbs as _k_pcie_bw,
         resolve_latency_percentile as _k_resolve_pct,
         vet_device_bw_peak as _k_vet_bw, vet_queue_depth as _k_vet_qd,
@@ -70,6 +71,7 @@ except Exception:  # pragma: no cover - standalone/bundled execution
         window_counter_delta as _k_window_counter_delta,
         token_reuse_density as _k_token_reuse_density,
         kv_tier_read_cost as _k_kv_tier_read_cost,
+        resolve_gpu_hbm as _k_resolve_gpu_hbm,
         gpu_hbm_bandwidth_gbs as _k_gpu_hbm_bw, pcie_bandwidth_gbs as _k_pcie_bw,
         resolve_latency_percentile as _k_resolve_pct,
         vet_device_bw_peak as _k_vet_bw, vet_queue_depth as _k_vet_qd,
@@ -7746,7 +7748,8 @@ class Metrics:
     gpu_util_total_samples: int = 0
     gpu_util_active_samples: int = 0
     hbm_util_pct: float = 0
-    hbm_used_mb_mean: float = 0
+    hbm_used_mb_mean: float = 0         # per serving GPU (TP x DP), MiB
+    hbm_used_source: str = ""
     hbm_total_mb: float = 40960
     gpu_power_mean_w: float = 0
     gpu_power_peak_w: float = 0
@@ -9201,6 +9204,21 @@ def extract_metrics(data: dict) -> Metrics:
     m.hbm_util_pct = max(0.0, min(100.0, float(gp.get("hbm_util_pct_mean", 0) or 0)))
     m.hbm_used_mb_mean = float(gp.get("hbm_used_mb_mean", 0))
     m.hbm_total_mb = float(gp.get("hbm_total_mb_per_gpu", 40960))
+    # gpu_summary's mean covers every GPU on the node; at TP=1 on 8 GPUs the
+    # seven idle ones pulled a 36 GB GPU down to 4.4 GB.  Use the serving
+    # GPUs' own mean, by the rule the Executive and Interactive tiles share.
+    _gts_hbm = data.get("gpu_timeseries")
+    if isinstance(_gts_hbm, pd.DataFrame) and not _gts_hbm.empty and "gpu_idx" in _gts_hbm.columns:
+        try:
+            _hbm_srv = _k_resolve_gpu_hbm(gp, m.setup_details, data.get("gpu_config") or {},
+                                          gpu_rows=_gts_hbm.to_dict("records"))
+            if _hbm_srv.get("serving_gpu_idx") and _hbm_srv["per_gpu_used_gb"] > 0:
+                m.hbm_used_mb_mean = _hbm_srv["per_gpu_used_gb"] * 1e9 / 1048576.0
+                m.hbm_used_source = _hbm_srv["used_source"]
+                if m.hbm_total_mb > 0:
+                    m.hbm_util_pct = max(0.0, min(100.0, m.hbm_used_mb_mean / m.hbm_total_mb * 100.0))
+        except Exception:
+            pass
     # Some DCGM/gpu_summary paths miss FB_TOTAL and leave the A100-40GB
     # fallback while FB_USED clearly belongs to a larger accelerator.  Avoid
     # impossible HBM reports such as 83 GB used / 40 GB total by promoting the

@@ -1606,6 +1606,7 @@ try:
         gb_from_gib as _k_gb_from_gib,
         mb_from_bytes as _k_mb_from_bytes, GIB_TO_GB as _K_GIB_TO_GB,
         resolve_gpu_hbm as _resolve_gpu_hbm,
+        gpu_rows_from_csv as _k_gpu_rows_from_csv,
         resolve_hbm_breakdown as _k_resolve_hbm_breakdown,
         lagged_pearson as _k_lagged_pearson,
         partial_pearson as _k_partial_pearson,
@@ -1639,6 +1640,7 @@ except Exception:  # pragma: no cover - standalone/bundled execution
         gb_from_gib as _k_gb_from_gib,
         mb_from_bytes as _k_mb_from_bytes, GIB_TO_GB as _K_GIB_TO_GB,
         resolve_gpu_hbm as _resolve_gpu_hbm,
+        gpu_rows_from_csv as _k_gpu_rows_from_csv,
         resolve_hbm_breakdown as _k_resolve_hbm_breakdown,
         lagged_pearson as _k_lagged_pearson,
         partial_pearson as _k_partial_pearson,
@@ -5361,6 +5363,18 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         hbm_total = _k_gb_from_mib(_cfg_mib)
     elif _safe_float(_gpu_cfg.get("hbm_per_gpu_gb", 0)) > 0:
         hbm_total = _k_gb_from_gib(_safe_float(_gpu_cfg["hbm_per_gpu_gb"]))
+
+    # gpu_summary's mean covers every GPU on the node; the tile counts only
+    # the serving ones, so their own mean is the per-GPU figure (shared rule,
+    # metric_kernels.serving_gpu_hbm).
+    _gpu_rows_all = _k_gpu_rows_from_csv(raw_dir / "gpu_timeseries.csv")
+    _hbm_serving = _resolve_gpu_hbm(gpu, setup, _gpu_cfg, gpu_rows=_gpu_rows_all)
+    if _hbm_serving.get("serving_gpu_idx") and _hbm_serving["per_gpu_used_gb"] > 0:
+        hbm_gb = _hbm_serving["per_gpu_used_gb"]
+    _hbm_serving_note = (
+        f"serving GPU(s) {_hbm_serving['serving_gpu_idx']} of {_hbm_serving['gpus_present']}"
+        if _hbm_serving.get("gpus_present", 0) > len(_hbm_serving.get("serving_gpu_idx") or [])
+        else "")
 
     hbm_used_total_gb = hbm_gb * active_gpu_count if hbm_gb > 0 else 0.0
     hbm_total_all_gpus_gb = hbm_total * active_gpu_count if hbm_total > 0 else 0.0
@@ -9309,7 +9323,7 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                     if 0 < _per_gpu_w <= _k_gb_from_gib(_safe_float(_gpu_cfg.get("hbm_per_gpu_gb", 0), 0)) or \
                        (0 < _per_gpu_w <= 400):
                         _params_b = _cand
-            _hbm_res = _resolve_gpu_hbm(gpu, setup, _gpu_cfg)
+            _hbm_res = _resolve_gpu_hbm(gpu, setup, _gpu_cfg, gpu_rows=_gpu_rows_all)
             _hbm_bd = _k_resolve_hbm_breakdown(
                 hbm=_hbm_res, kv={"kb": kv_bytes_tok_kb},
                 max_total_tokens=_pool_tokens, token_usage=_tok_usage,
@@ -14173,6 +14187,7 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                   f"{_fmt_num(hbm_total_all_gpus_gb, ' GB', 0)}"
                   if hbm_total_all_gpus_gb > 0 else f"{_fmt_num(hbm_gb, ' GB/GPU', 1)}"),
                  (f"{_fmt_num(hbm_pct, '% full', 0)} · TP/DP active GPUs={int(gpu_count)} · "
+                  + (f"{_hbm_serving_note} · " if _hbm_serving_note else "") +
                   f"{_fmt_num(hbm_gb, ' GB/GPU avg', 1)} · "
                   f"{_fmt_num(hbm_total, ' GB/GPU total', 0)}"
                   f"{' (inferred; DCGM FB_TOTAL missing)' if hbm_total_inferred else ''} · "

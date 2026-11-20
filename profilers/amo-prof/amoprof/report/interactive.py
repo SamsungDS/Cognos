@@ -2757,6 +2757,7 @@ try:
         window_seconds as _k_window_seconds, ratio_delta as _k_ratio_delta,
         rate_series_with_time as _k_rate_with_time,
         resolve_gpu_hbm as _resolve_gpu_hbm,
+        gpu_rows_from_csv as _k_gpu_rows_from_csv,
         resolve_kv_bytes_per_token as _k_resolve_kv,
         resolve_latency_percentile as _k_resolve_pct,
         resolve_l2_residency as _k_resolve_l2,
@@ -2769,6 +2770,7 @@ except Exception:  # pragma: no cover - standalone/bundled execution
         window_seconds as _k_window_seconds, ratio_delta as _k_ratio_delta,
         rate_series_with_time as _k_rate_with_time,
         resolve_gpu_hbm as _resolve_gpu_hbm,
+        gpu_rows_from_csv as _k_gpu_rows_from_csv,
         resolve_kv_bytes_per_token as _k_resolve_kv,
         resolve_latency_percentile as _k_resolve_pct,
         resolve_l2_residency as _k_resolve_l2,
@@ -3422,7 +3424,8 @@ def build_report(raw_dir: Path, out_html: Path,
                  + f"capacity via {_h['total_source']} · "
                  + "weights + reserved KV pool + activations "
                  + "(not live KV blocks — see KV Pool Active %)")
-            ))(_resolve_gpu_hbm(gpu_sum, setup, _read_json(raw_dir / "gpu_config.json"))),
+            ))(_resolve_gpu_hbm(gpu_sum, setup, _read_json(raw_dir / "gpu_config.json"),
+                                gpu_rows=_k_gpu_rows_from_csv(raw_dir / "gpu_timeseries.csv"))),
             _kpi_tile("GPU power", f"{gpu_sum.get('power_w_peak', 0):.0f}", "W",
                       "Peak per-GPU draw"),
         ]

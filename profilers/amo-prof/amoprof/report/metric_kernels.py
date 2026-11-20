@@ -339,9 +339,68 @@ def _pick_num(d: "dict | None", keys: Sequence[str], default: float = 0.0) -> fl
     return default
 
 
+def gpu_rows_from_csv(path) -> list:
+    """gpu_timeseries.csv as a list of dict rows ([] when absent/unreadable)."""
+    import csv
+    try:
+        with open(path, encoding="utf-8", errors="replace", newline="") as f:
+            return list(csv.DictReader(f))
+    except Exception:
+        return []
+
+
+def serving_gpu_hbm(rows, count: float) -> dict:
+    """Mean HBM used per serving GPU, from long-form gpu_timeseries rows.
+
+    The node can hold more GPUs than the server uses: at TP=1 on an 8-GPU host
+    seven sit idle with 0 MiB, and the all-GPU mean (36 GB / 8) times one
+    serving GPU read 4.4 GB used on a GPU holding 36 GB.  The serving GPUs are
+    the `count` (TP x DP) busiest by mean utilisation, then mean memory -- the
+    rule the GPU charts use; ranked, not by index, because
+    CUDA_VISIBLE_DEVICES can remap ordinals.
+
+    Returns {} when the rows carry no per-GPU index (nothing to select from),
+    else {"per_gpu_used_mib", "gpu_idx" (serving), "gpus_present", "source"}.
+    """
+    per: dict = {}
+    for r in rows or []:
+        try:
+            idx = r.get("gpu_idx")
+            if idx in (None, ""):
+                continue
+            idx = int(float(idx))
+            mem = float(r.get("mem_used") if r.get("mem_used") not in (None, "") else "nan")
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if mem != mem:
+            continue
+        try:
+            util = float(r.get("gpu_util") or 0)
+        except (TypeError, ValueError):
+            util = 0.0
+        d = per.setdefault(idx, [0.0, 0.0, 0])
+        d[0] += util if util == util else 0.0
+        d[1] += mem
+        d[2] += 1
+    if not per:
+        return {}
+    stats = {i: (u / n, m / n) for i, (u, m, n) in per.items()}
+    want = int(count) if count and count > 0 else len(stats)
+    want = max(1, min(want, len(stats)))
+    ranked = sorted(stats, key=lambda i: (stats[i][0], stats[i][1]), reverse=True)[:want]
+    used = sum(stats[i][1] for i in ranked) / len(ranked)
+    src = (f"gpu_timeseries mem_used, mean of serving GPU(s) {sorted(ranked)} "
+           f"of {len(stats)} present (TP x DP busiest by util, then memory)"
+           if want < len(stats) else
+           f"gpu_timeseries mem_used, mean of all {len(stats)} GPUs")
+    return {"per_gpu_used_mib": used, "gpu_idx": sorted(ranked),
+            "gpus_present": len(stats), "source": src}
+
+
 def resolve_gpu_hbm(gpu_summary: "dict | None" = None,
                     setup: "dict | None" = None,
-                    gpu_config: "dict | None" = None) -> dict:
+                    gpu_config: "dict | None" = None,
+                    gpu_rows=None) -> dict:
     """Canonical GPU count and HBM used/total, shared by every report.
 
     Executive and Interactive previously each resolved this from their own key
@@ -408,8 +467,17 @@ def resolve_gpu_hbm(gpu_summary: "dict | None" = None,
                 gpu_summary, ["gpu_count"], 1.0) or 1.0
             count_src = "physical GPU count"
 
+    # The summary mean is over every GPU on the node; the serving GPUs' own
+    # mean replaces it whenever the per-GPU rows are available.
+    serving = serving_gpu_hbm(gpu_rows, count) if gpu_rows is not None else {}
+    if serving.get("per_gpu_used_mib", 0) > 0:
+        per_gpu_used = gb_from_mib(serving["per_gpu_used_mib"])
+        used_src = serving["source"]
+
     return {
         "gpu_count": count,
+        "serving_gpu_idx": serving.get("gpu_idx", []),
+        "gpus_present": serving.get("gpus_present", 0),
         "gpu_count_source": count_src,
         "per_gpu_used_gb": per_gpu_used,
         "per_gpu_total_gb": per_gpu_total,
