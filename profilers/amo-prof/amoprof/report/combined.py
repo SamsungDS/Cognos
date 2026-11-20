@@ -72,6 +72,7 @@ try:
         _amoprof_parse_launch_arg,
         _amoprof_missing,
         _amoprof_augment_setup_from_launch,
+        setup_display_value,
         _amoprof_storage_label_cleanup,
         _pct_ts_latency_ms,
         resolve_page_size,
@@ -82,6 +83,7 @@ except Exception:  # direct-script fallback
         compute_cache_hit_kpis, compute_l35_kpis,
         _read_json, _safe_float, _amoprof_resolve_raw_dir,
         _amoprof_parse_launch_arg, _amoprof_missing, _amoprof_augment_setup_from_launch,
+        setup_display_value,
         _amoprof_storage_label_cleanup,
         _pct_ts_latency_ms,
         resolve_page_size,
@@ -7526,7 +7528,8 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         _shown.add(_norm)
 
     setup_html = "".join(
-        f'<tr><td class="td-key">{_html.escape(str(k))}</td>'        f'<td>{_html.escape(str(v)) if k != "Launch command" else f'<code>{_html.escape(str(v))}</code>'}</td></tr>'
+        f'<tr><td class="td-key">{_html.escape(str(k))}</td>'
+        f'<td>{_html.escape(setup_display_value(setup, k, v)) if k != "Launch command" else f"<code>{_html.escape(str(v))}</code>"}</td></tr>'
         for k, v in setup_rows_data
         if str(v) not in ("", "None", "unknown / unknown", "? / ?")
     )

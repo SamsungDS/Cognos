@@ -424,54 +424,15 @@ BG2     = "#ffffff"
 BG3     = "#f1f5f9"
 BORDER  = "#cbd5e1"
 
-def _amoprof_parse_launch_arg(launch: str, *names: str) -> str:
-    if not launch:
-        return ""
-    for name in names:
-        pat = r'(?<!\S)' + re.escape(name) + r'(?:=|\s+)(?:"([^"]+)"|\'([^\']+)\'|([^\s]+))'
-        m = re.search(pat, str(launch))
-        if m:
-            return next((g for g in m.groups() if g), "").strip()
-    return ""
-
-
-def _amoprof_missing(v) -> bool:
-    return v is None or str(v).strip() in ("", "?", "unknown", "None", "null", "N/A")
-
-
-def _amoprof_augment_setup_from_launch(setup: dict) -> dict:
-    if not isinstance(setup, dict):
-        setup = {}
-    out = dict(setup)
-    launch = str(out.get("Launch command") or out.get("launch_command") or out.get("Command") or out.get("Reference launch command") or "")
-    if launch and _amoprof_missing(out.get("Launch command")):
-        out["Launch command"] = launch
-    mapping = [
-        ("Model", ("--model", "--model-path")),
-        ("TP size", ("--tensor-parallel-size", "--tp-size", "--tp")),
-        ("DP size", ("--data-parallel-size", "--dp-size", "--dp")),
-        ("mem-fraction-static", ("--mem-fraction-static",)),
-        ("Page size", ("--page-size",)),
-        ("KV cache dtype", ("--kv-cache-dtype",)),
-        ("Chunked prefill size", ("--chunked-prefill-size",)),
-        ("HiCache size", ("--hicache-size",)),
-        ("HiCache IO backend", ("--hicache-io-backend",)),
-        ("HiCache mem layout", ("--hicache-mem-layout",)),
-        ("HiCache storage backend", ("--hicache-storage-backend",)),
-        ("HiCache write policy", ("--hicache-write-policy",)),
-        ("HiCache storage prefetch policy", ("--hicache-storage-prefetch-policy",)),
-        ("Attention backend", ("--attention-backend",)),
-        ("CUDA graph max batch size", ("--cuda-graph-max-bs",)),
-        ("Host", ("--host",)),
-        ("Port", ("--port",)),
-    ]
-    lower_keys = {str(k).lower(): k for k in out.keys()}
-    for label, flags in mapping:
-        val = _amoprof_parse_launch_arg(launch, *flags)
-        existing_key = lower_keys.get(label.lower())
-        if val and (existing_key is None or _amoprof_missing(out.get(existing_key))):
-            out[label] = val
-    return out
+# Setup reconciliation is shared with the other two tabs (common_kpis).
+try:
+    from amoprof.report.common_kpis import (
+        _amoprof_parse_launch_arg, _amoprof_missing, _amoprof_augment_setup_from_launch,
+        resolve_page_size, setup_display_value)
+except Exception:  # direct-script fallback
+    from common_kpis import (  # type: ignore
+        _amoprof_parse_launch_arg, _amoprof_missing, _amoprof_augment_setup_from_launch,
+        resolve_page_size, setup_display_value)
 
 
 PREFILL = "#f97316"
@@ -7973,7 +7934,8 @@ class Metrics:
     sess_output_tok_ts: list = field(default_factory=list)
     sess_concurrent_ts: pd.DataFrame = field(default_factory=pd.DataFrame)
     # ── KV block (KV Cache Block) event metrics ───────────────────────────────────
-    kvb_block_size_tokens: int = 16       # tokens per KV block (SGLang default)
+    kvb_block_size_tokens: int = 16       # tokens per KV block = SGLang page size when known
+    kvb_block_size_source: str = ""       # where kvb_block_size_tokens came from
     kvb_block_size_mb: float = 0          # MB per block (block_tokens × bytes/tok)
     kvb_l1_pool_blocks: int = 0           # total KV blocks in L1 HBM pool
     kvb_l2_pool_blocks: int = 0           # total KV blocks in L2 DRAM pool
@@ -8757,6 +8719,10 @@ def extract_metrics(data: dict) -> Metrics:
             for _k, _v in _parsed_launch.items():
                 if _is_missing_setup_value(m.setup_details.get(_k)):
                     m.setup_details[_k] = str(_v)
+    # The launch command's flags replace placeholder values ("default") and
+    # disagreements are recorded -- before the reference profile is consulted,
+    # so a value the launch command states is never defaulted.
+    m.setup_details = _amoprof_augment_setup_from_launch(m.setup_details)
     _defaulted_setup_fields = _apply_setup_defaults(m.setup_details)
     if _defaulted_setup_fields:
         m.setup_details["Default profile"] = "SGLang DeepSeek-R1-70B HiCache reference launch; defaulted fields are assumed, not observed"
@@ -8771,6 +8737,21 @@ def extract_metrics(data: dict) -> Metrics:
     m.setup_context_length = m.setup_details.get("Context length", m.setup_details.get("context_length", m.setup_context_length))
     m.setup_page_size = m.setup_details.get("Page size", m.setup_page_size)
     m.setup_attention_backend = m.setup_details.get("Attention backend", m.setup_attention_backend)
+    # A KV block is one SGLang page.  Without this the block stayed at a fixed
+    # 16 tokens on a --page-size 64 run, so every blk/s figure and the block
+    # lifetime were off by 4x.  --kv-block-size still wins when given.
+    if _kvb_override <= 0:
+        try:
+            _ps_val, _ps_src, _ = resolve_page_size(m.setup_details)
+        except Exception:
+            _ps_val, _ps_src = None, ""
+        if _ps_val and _ps_val >= 1:
+            m.kvb_block_size_tokens = int(_ps_val)
+            m.kvb_block_size_source = _ps_src
+        else:
+            m.kvb_block_size_source = "assumed (page size not stated by any source)"
+    else:
+        m.kvb_block_size_source = "--kv-block-size"
 
     # Shared backend resolver: SGLang HiCache movement counters are logical.
     # Resolve destination before deciding whether backuped/prefetched
@@ -19385,8 +19366,9 @@ def build_html(m: Metrics, bottlenecks: list[dict], recs: list[dict],
             key_l = str(k).lower()
             if key_l == "instance":
                 continue
-            val = str(v)
-            klass = "setup-row-defaulted" if key_l in ("default profile", "defaulted fields") else ""
+            val = setup_display_value(m.setup_details, k, v)
+            klass = ("setup-row-defaulted" if key_l in ("default profile", "defaulted fields")
+                     or val != str(v) or str(k).startswith("⚠") else "")
             rows.append(
                 f'<tr class="{klass}"><td class="setup-key">{_html_mod.escape(str(k))}</td>'
                 f'<td class="setup-value">{_html_mod.escape(val)}</td></tr>'
@@ -20019,11 +20001,11 @@ Arrival rate  : \u0394(num_requests_total) / \u0394(time_sec) [req/s]</code>
     <summary>&#128208; Formula &amp; Metrics Used</summary>
     <div class="fml-body">
       <div class="fml-src">&#128202; sglang_timeseries.csv + model arch DB</div>
-      <code>Block size tokens : SGLang default = 16 tokens/block
+      <code>Block size tokens : SGLang page size = {kvb_block_size_tokens} tokens/block ({_esc(m.kvb_block_size_source or "assumed")})
 Block size MB     : block_tokens x kv_bytes_per_token / 1e6 = {kvb_block_size_mb:.2f} MB
-L1 pool blocks    : sglang_max_total_num_tokens / 16 = {kvb_l1_pool_blocks:,}
-L2 pool blocks    : sglang_hicache_host_total_tokens / 16 = {kvb_l2_pool_blocks:,}
-Offload rate      : \u0394(hicache_host_used_tokens) / 16 / run_duration_s = {kvb_offload_rate:.4f} blk/s
+L1 pool blocks    : sglang_max_total_num_tokens / {kvb_block_size_tokens} = {kvb_l1_pool_blocks:,}
+L2 pool blocks    : sglang_hicache_host_total_tokens / {kvb_block_size_tokens} = {kvb_l2_pool_blocks:,}
+Offload rate      : \u0394(hicache_host_used_tokens) / {kvb_block_size_tokens} / run_duration_s = {kvb_offload_rate:.4f} blk/s
 Eviction rate     : offload_rate x (l2_fill - 0.8) / 0.2  [when l2_fill > 80%]
 Block lifetime    : l2_pool_blocks / offload_rate = {kvb_lifetime_mean:.0f}s</code>
       <div class="fml-note">hicache_host_used_tokens from sglang_hicache_host_used_tokens[engine_type=unified]. L3 (local storage) activity is shown only when backuped_tokens_total or prefetched_tokens_total has a positive delta, or when a mapped local block trace exists. load_back-only (L2→L1 restore) and evicted-only counters are treated as ambiguous/cache-pressure signals and are not counted as L3 (local storage) usage. True per-block event logs require SGLang debug logging or blktrace.</div>

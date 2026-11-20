@@ -68,6 +68,7 @@ try:
         _read_json,
         _amoprof_resolve_raw_dir,
         _amoprof_parse_launch_arg, _amoprof_missing, _amoprof_augment_setup_from_launch,
+        setup_display_value,
         _amoprof_storage_label_cleanup,
         _pct_ts_latency_ms,
     )
@@ -79,6 +80,7 @@ except Exception:
             _read_json,
             _amoprof_resolve_raw_dir,
             _amoprof_parse_launch_arg, _amoprof_missing, _amoprof_augment_setup_from_launch,
+        setup_display_value,
             _amoprof_storage_label_cleanup,
             _pct_ts_latency_ms,
         )
@@ -2873,10 +2875,12 @@ def _setup_section(setup: dict) -> str:
         key_l = str(k).lower()
         if key_l == "instance":
             continue
-        klass = "setup-row-defaulted" if key_l in ("default profile", "defaulted fields") else ""
+        val = setup_display_value(setup, k, v)
+        klass = ("setup-row-defaulted" if key_l in ("default profile", "defaulted fields")
+                 or val != str(v) or str(k).startswith("⚠") else "")
         rows.append(
             f'<tr class="{klass}"><td class="setup-key">{_html.escape(str(k))}</td>'
-            f'<td class="setup-value">{_html.escape(str(v))}</td></tr>'
+            f'<td class="setup-value">{_html.escape(val)}</td></tr>'
         )
     return f"""
 <details class="card setup-panel setup-panel-collapsible">
@@ -3131,13 +3135,18 @@ def build_report(raw_dir: Path, out_html: Path,
         return out
 
     if isinstance(manual_setup, dict):
-        setup.update({str(k): str(v) for k, v in manual_setup.items()})
+        # Dict values (the live "SGLang server_info raw") stay dicts, as in
+        # the End Report, so the launch command can be checked against them.
+        setup.update({str(k): (v if isinstance(v, dict) else str(v))
+                      for k, v in manual_setup.items()})
         launch_cmd = (setup.get("Launch command") or setup.get("launch_command") or
                       setup.get("SGLang launch command") or setup.get("sglang_launch_command"))
         if launch_cmd:
             for k, v in _parse_launch_command_to_setup(launch_cmd).items():
                 if _is_missing_setup_value(setup.get(k)):
                     setup[k] = str(v)
+    # Launch flags replace placeholders before the reference profile is consulted.
+    setup.update(_amoprof_augment_setup_from_launch(setup))
 
     sglang_default_setup = {
         "Model": "deepseek-ai/DeepSeek-R1-Distill-Llama-70B",

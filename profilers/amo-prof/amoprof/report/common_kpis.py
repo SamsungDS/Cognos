@@ -127,40 +127,157 @@ def _amoprof_missing(v) -> bool:
     return v is None or str(v).strip() in ("", "?", "unknown", "None", "null", "N/A")
 
 
+# Values a setup file uses for "not filled in".  A setup template ships with
+# "default" in fields the operator was meant to replace; a launch flag that
+# states the value replaces them.
+_SETUP_PLACEHOLDERS = {"", "?", "unknown", "none", "null", "n/a", "default", "—", "-"}
+
+# Setup field -> launch flags -> server_info key of the same setting.
+_LAUNCH_FIELDS = (
+    ("Model", ("--model", "--model-path"), "model_path"),
+    ("TP size", ("--tensor-parallel-size", "--tp-size", "--tp"), "tp_size"),
+    ("DP size", ("--data-parallel-size", "--dp-size", "--dp"), "dp_size"),
+    ("mem-fraction-static", ("--mem-fraction-static",), "mem_fraction_static"),
+    ("Page size", ("--page-size",), "page_size"),
+    # HiCache moves KV in pages of --page-size tokens; it has no page size of its own.
+    ("HiCache page size", ("--page-size",), "page_size"),
+    ("KV cache dtype", ("--kv-cache-dtype",), "kv_cache_dtype"),
+    ("Chunked prefill size", ("--chunked-prefill-size",), "chunked_prefill_size"),
+    ("Max prefill tokens", ("--max-prefill-tokens",), "max_prefill_tokens"),
+    ("Max running requests", ("--max-running-requests",), "max_running_requests"),
+    ("Max total tokens", ("--max-total-tokens",), "max_total_tokens"),
+    ("Context length", ("--context-length",), "context_length"),
+    ("Schedule policy", ("--schedule-policy",), "schedule_policy"),
+    ("Reasoning parser", ("--reasoning-parser",), "reasoning_parser"),
+    ("Tool call parser", ("--tool-call-parser",), "tool_call_parser"),
+    ("HiCache ratio", ("--hicache-ratio",), "hicache_ratio"),
+    ("HiCache size", ("--hicache-size",), "hicache_size"),
+    ("HiCache IO backend", ("--hicache-io-backend",), "hicache_io_backend"),
+    ("HiCache mem layout", ("--hicache-mem-layout",), "hicache_mem_layout"),
+    ("HiCache storage backend", ("--hicache-storage-backend",), "hicache_storage_backend"),
+    ("HiCache write policy", ("--hicache-write-policy",), "hicache_write_policy"),
+    ("HiCache storage prefetch policy", ("--hicache-storage-prefetch-policy",),
+     "hicache_storage_prefetch_policy"),
+    ("Attention backend", ("--attention-backend",), "attention_backend"),
+    ("CUDA graph max batch size", ("--cuda-graph-max-bs",), "cuda_graph_max_bs"),
+    ("Host", ("--host",), ""),
+    ("Port", ("--port",), ""),
+)
+
+SETUP_CONFLICT_KEY = "⚠ Setup sources disagree"
+
+
+def _setup_placeholder(v) -> bool:
+    return v is None or str(v).strip().lower() in _SETUP_PLACEHOLDERS
+
+
+def _setup_same(field: str, a, b) -> bool:
+    """Do two statements of one setting agree?  Numbers by value, text by token."""
+    def _n(v):
+        m = re.match(r"\s*(-?\d+(?:\.\d+)?)", str(v))
+        return float(m.group(1)) if m else None
+    na, nb = _n(a), _n(b)
+    if na is not None and nb is not None:
+        return na == nb
+    ta = str(a).strip().strip("'\"").split()[0].lower() if str(a).strip() else ""
+    tb = str(b).strip().strip("'\"").split()[0].lower() if str(b).strip() else ""
+    if field == "Model":      # "google/gemma-4-31b-it" and "gemma-4-31b-it" are one model
+        return ta.endswith(tb) or tb.endswith(ta)
+    return ta == tb
+
+
+def setup_defaulted_fields(setup: dict) -> set:
+    """Lower-cased names listed under "Defaulted fields"."""
+    d = (setup or {}).get("Defaulted fields") or ""
+    items = d if isinstance(d, (list, tuple)) else str(d).split(",")
+    return {str(x).strip().lower() for x in items if str(x).strip()}
+
+
+def setup_display_value(setup: dict, key, value) -> str:
+    """A setup value as shown in a setup table: defaulted values say so inline."""
+    v = str(value)
+    if str(key).strip().lower() in setup_defaulted_fields(setup) and "(defaulted" not in v:
+        v += " (defaulted — reference profile, not observed)"
+    return v
+
+
 def _amoprof_augment_setup_from_launch(setup: dict) -> dict:
-    """Fill missing setup-details keys by parsing the launch command."""
+    """Reconcile setup-details fields with the launch command the server ran.
+
+    The launch command is authoritative for every setting it states: its value
+    replaces a missing or placeholder ("default") field and a value defaulted
+    from the reference profile.  Where the setup file states something else,
+    or the live server_info disagrees with the launch command, the launch value
+    is used and the disagreement is listed under SETUP_CONFLICT_KEY, so both
+    statements stay visible.
+    """
     if not isinstance(setup, dict):
         setup = {}
     out = dict(setup)
-    launch = str(out.get("Launch command") or out.get("launch_command")
-                 or out.get("Command") or out.get("Reference launch command") or "")
-    if launch and _amoprof_missing(out.get("Launch command")):
+    real_launch = str(out.get("Launch command") or out.get("launch_command")
+                      or out.get("Command") or "")
+    if not real_launch:
+        # The reference profile's command describes another deployment: it
+        # may fill a blank, never override or contradict anything.
+        ref = str(out.get("Reference launch command") or "")
+        lower_keys = {str(k).lower(): k for k in out.keys()}
+        for label, flags, _si in _LAUNCH_FIELDS:
+            val = _amoprof_parse_launch_arg(ref, *flags)
+            key = lower_keys.get(label.lower())
+            if val and (key is None or _amoprof_missing(out.get(key))):
+                out[label] = val
+        return out
+    launch = real_launch
+    if _amoprof_missing(out.get("Launch command")):
         out["Launch command"] = launch
-    mapping = [
-        ("Model", ("--model", "--model-path")),
-        ("TP size", ("--tensor-parallel-size", "--tp-size", "--tp")),
-        ("DP size", ("--data-parallel-size", "--dp-size", "--dp")),
-        ("mem-fraction-static", ("--mem-fraction-static",)),
-        ("Page size", ("--page-size",)),
-        ("KV cache dtype", ("--kv-cache-dtype",)),
-        ("Chunked prefill size", ("--chunked-prefill-size",)),
-        ("HiCache size", ("--hicache-size",)),
-        ("HiCache IO backend", ("--hicache-io-backend",)),
-        ("HiCache mem layout", ("--hicache-mem-layout",)),
-        ("HiCache storage backend", ("--hicache-storage-backend",)),
-        ("HiCache write policy", ("--hicache-write-policy",)),
-        ("HiCache storage prefetch policy", ("--hicache-storage-prefetch-policy",)),
-        ("Attention backend", ("--attention-backend",)),
-        ("CUDA graph max batch size", ("--cuda-graph-max-bs",)),
-        ("Host", ("--host",)),
-        ("Port", ("--port",)),
-    ]
+    si = next((out[k] for k in ("SGLang server_info raw", "sglang_server_info_raw")
+               if isinstance(out.get(k), dict)), {})
+    defaulted = setup_defaulted_fields(out)
+    undefaulted = set()
+    conflicts = []
     lower_keys = {str(k).lower(): k for k in out.keys()}
-    for label, flags in mapping:
+    for label, flags, si_key in _LAUNCH_FIELDS:
         val = _amoprof_parse_launch_arg(launch, *flags)
-        existing_key = lower_keys.get(label.lower())
-        if val and (existing_key is None or _amoprof_missing(out.get(existing_key))):
-            out[label] = val
+        if not val:
+            continue
+        key = lower_keys.get(label.lower(), label)
+        cur = out.get(key)
+        if key.lower() in defaulted:
+            undefaulted.add(key.lower())
+        elif not _setup_placeholder(cur) and not _setup_same(label, cur, val):
+            conflicts.append(f"{key}: launch command {flags[0]} {val}, setup file says “{cur}”")
+        out[key] = val
+        lower_keys[key.lower()] = key
+        live = si.get(si_key) if si_key else None
+        if live not in (None, "") and not _setup_same(label, live, val):
+            conflicts.append(f"{key}: launch command {flags[0]} {val}, live server_info "
+                             f"{si_key} = {live}")
+    # Free-text sizing notes can quote a page size of their own.
+    _ps = _amoprof_parse_launch_arg(launch, "--page-size")
+    _hs = str(out.get("HiCache size") or "")
+    _m = re.search(r"page_size\s*(\d+)", _hs)
+    if _ps and _m and not _setup_same("Page size", _m.group(1), _ps):
+        conflicts.append(f"HiCache size: “{_hs}” assumes page_size {_m.group(1)}, "
+                         f"launch command --page-size {_ps}")
+    if undefaulted:
+        keep = [x.strip() for x in str(out.get("Defaulted fields") or "").split(",")
+                if x.strip() and x.strip().lower() not in undefaulted] \
+            if not isinstance(out.get("Defaulted fields"), (list, tuple)) else \
+            [x for x in out["Defaulted fields"] if str(x).strip().lower() not in undefaulted]
+        if keep:
+            out["Defaulted fields"] = keep if isinstance(out.get("Defaulted fields"), (list, tuple)) \
+                else ", ".join(keep)
+        else:
+            out.pop("Defaulted fields", None)
+            out.pop("Default profile", None)
+    if conflicts:
+        # The setup is reconciled again at render time; a statement already
+        # recorded is not repeated (its text may itself contain "; ").
+        text = str(out.get(SETUP_CONFLICT_KEY) or "")
+        for c in dict.fromkeys(conflicts):
+            if c not in text:
+                text = f"{text}; {c}" if text else c
+        out[SETUP_CONFLICT_KEY] = text
     return out
 
 
