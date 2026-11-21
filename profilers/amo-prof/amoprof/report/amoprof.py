@@ -49,6 +49,8 @@ try:
         token_reuse_density as _k_token_reuse_density,
         kv_tier_read_cost as _k_kv_tier_read_cost,
         resolve_gpu_hbm as _k_resolve_gpu_hbm,
+        hbm_bandwidth_from_activity as _k_hbm_bw_from_activity,
+        model_params_from_name as _k_model_params_from_name,
         gpu_hbm_bandwidth_gbs as _k_gpu_hbm_bw, pcie_bandwidth_gbs as _k_pcie_bw,
         resolve_latency_percentile as _k_resolve_pct,
         vet_device_bw_peak as _k_vet_bw, vet_queue_depth as _k_vet_qd,
@@ -72,6 +74,8 @@ except Exception:  # pragma: no cover - standalone/bundled execution
         token_reuse_density as _k_token_reuse_density,
         kv_tier_read_cost as _k_kv_tier_read_cost,
         resolve_gpu_hbm as _k_resolve_gpu_hbm,
+        hbm_bandwidth_from_activity as _k_hbm_bw_from_activity,
+        model_params_from_name as _k_model_params_from_name,
         gpu_hbm_bandwidth_gbs as _k_gpu_hbm_bw, pcie_bandwidth_gbs as _k_pcie_bw,
         resolve_latency_percentile as _k_resolve_pct,
         vet_device_bw_peak as _k_vet_bw, vet_queue_depth as _k_vet_qd,
@@ -7871,8 +7875,12 @@ class Metrics:
     # HBM bandwidth (GPU-side memory = HBM on A100, from nsys + TPOT derivation)
     hbm_read_bw_gbs: float = 0       # GB/s estimated during decode
     hbm_write_bw_gbs: float = 0      # GB/s estimated (writes ~ 10-15% of reads)
-    hbm_peak_bw_gbs: float = 2000.0  # A100 theoretical peak GB/s
-    hbm_bw_util_pct: float = 0       # % of peak HBM BW used
+    hbm_peak_bw_gbs: float = 0.0     # HBM spec of the GPU model (GB/s); 0 = unknown
+    hbm_peak_label: str = ""         # e.g. "A100 40 GB HBM2"
+    hbm_bw_util_pct: float = 0       # % of time the HBM interface was active (DCGM), or estimate % of peak
+    hbm_bw_source: str = ""          # "measured" (DCGM DRAM_ACTIVE) / "estimate" / "" (none)
+    hbm_bw_note: str = ""            # how the figure was obtained, shown under the tiles
+    hbm_serving_gpu_idx: list = field(default_factory=list)
     hbm_read_txn_M_s: float = 0      # millions of 64B cache-line reads/s
     hbm_write_txn_M_s: float = 0     # millions of 64B cache-line writes/s
     hbm_estimate_caveat: str = ""    # set when TPOT-derived BW is unreliable
@@ -9212,6 +9220,7 @@ def extract_metrics(data: dict) -> Metrics:
         try:
             _hbm_srv = _k_resolve_gpu_hbm(gp, m.setup_details, data.get("gpu_config") or {},
                                           gpu_rows=_gts_hbm.to_dict("records"))
+            m.hbm_serving_gpu_idx = list(_hbm_srv.get("serving_gpu_idx") or [])
             if _hbm_srv.get("serving_gpu_idx") and _hbm_srv["per_gpu_used_gb"] > 0:
                 m.hbm_used_mb_mean = _hbm_srv["per_gpu_used_gb"] * 1e9 / 1048576.0
                 m.hbm_used_source = _hbm_srv["used_source"]
@@ -10071,77 +10080,108 @@ def extract_metrics(data: dict) -> Metrics:
     _kvtc_l1_cap, _kvtc_l2_cap, _kvtc_l2_used = l1_cap, l2_cap, l2_used
     _kvtc_l3_resident_gb = float(_du_used_gb or 0)
 
-    # ── HBM bandwidth — derive from TPOT + model architecture ────────────────
-    # A100 40GB HBM2e peak BW = 2000 GB/s; nsys HBM metric not reliably sampled.
-    # During decode each token step reads all model weights once per GPU.
+    # ── HBM bandwidth ─────────────────────────────────────────────────────────
+    # Measured first: DCGM_FI_PROF_DRAM_ACTIVE (gpu_timeseries hbm_bw_pct) is
+    # the share of time each serving GPU's HBM interface was busy, reads and
+    # writes together; times the GPU model's HBM spec it is bandwidth.
     #
-    # IMPORTANT CAVEAT: this formula is only valid in steady-state decode
-    # (TPOT 20-200 ms typical). When TPOT >> 500 ms the per-output-token
-    # latency is dominated by prefill compute, not by repeated weight loads,
-    # so dividing weight bytes by TPOT gives a meaninglessly small BW number.
-    # See m.hbm_estimate_caveat for the run-specific warning string.
+    # The estimate this replaces took 85% of HBM *used* as the weights read on
+    # every decode step.  HBM used is mostly the reserved KV pool: a 0.5B model
+    # (about 1 GB of weights) on a 37 GB GPU "read" 31 GB per token, 646% of
+    # peak.  The estimate now reads the weights only, from the model's
+    # parameter count, and is used only when DCGM measured no activity.
     m.hbm_estimate_caveat = ""
-    if m.tpot_ms > 0:
-        n_gpus = max(m.gpu_count, 1)
-        # Default fallback weight estimate (used only if model name + measured
-        # HBM both unavailable). Includes recent open-weight model sizes.
-        model_param_est = 70e9
-        for tag in ["3b", "7b", "8b", "9b", "13b", "14b", "32b", "34b",
-                     "70b", "72b", "120b", "180b", "235b", "405b", "671b"]:
-            if tag in m.model.lower():
-                size_map = {
-                    "3b": 3e9, "7b": 7e9, "8b": 8e9, "9b": 9e9,
-                    "13b": 13e9, "14b": 14e9, "32b": 32e9, "34b": 34e9,
-                    "70b": 70e9, "72b": 72e9,
-                    "120b": 120e9, "180b": 180e9, "235b": 235e9,
-                    "405b": 405e9, "671b": 671e9,
-                }
-                model_param_est = size_map[tag]
-                break
-        formula_bytes_per_gpu = model_param_est * 2 / n_gpus  # assumes FP16 weights
-        if m.hbm_used_mb_mean > 0:
-            # Prefer measured HBM-used: it accounts for the actual weight size
-            # under whatever quantization (FP8/INT4/AWQ) was applied, plus the
-            # KV cache and runtime buffers. ~85% of HBM-used is roughly the
-            # weight-only portion on most serving stacks. This is the real
-            # per-step weight-read volume.
-            measured_bytes_per_gpu = m.hbm_used_mb_mean * 1024 * 1024 * 0.85
-            bytes_per_gpu = measured_bytes_per_gpu
+    _gcfg_bw = data.get("gpu_config") if isinstance(data.get("gpu_config"), dict) else {}
+    _gname_bw = str(_gcfg_bw.get("gpu_name") or m.setup_details.get("GPU") or "")
+    try:
+        _gmem_bw = float(_gcfg_bw.get("hbm_per_gpu_gb")
+                         or m.setup_details.get("GPU Memory per Device GB") or 0)
+    except (TypeError, ValueError):
+        _gmem_bw = 0.0
+    m.hbm_peak_bw_gbs, m.hbm_peak_label = _k_gpu_hbm_bw(_gname_bw, _gmem_bw)
+    _gts_bw = data.get("gpu_timeseries")
+    _act = {}
+    if isinstance(_gts_bw, pd.DataFrame) and not _gts_bw.empty and "hbm_bw_pct" in _gts_bw.columns:
+        _act = _k_hbm_bw_from_activity(_gts_bw.to_dict("records"),
+                                       m.hbm_serving_gpu_idx or None, m.hbm_peak_bw_gbs)
+    _peak_txt = (f"{m.hbm_peak_label} spec {m.hbm_peak_bw_gbs:g} GB/s" if m.hbm_peak_bw_gbs > 0
+                 else f"HBM spec of '{_gname_bw or 'unknown GPU'}' unknown")
+    if _act:
+        m.hbm_bw_source = "measured"
+        m.hbm_bw_util_pct = round(_act["util_pct"], 1)
+        # Reads and writes together: DRAM_ACTIVE does not separate them.
+        m.hbm_read_bw_gbs = round(_act["bw_gbs"], 1)
+        m.hbm_write_bw_gbs = 0.0
+        _which = (f"serving GPU(s) {m.hbm_serving_gpu_idx}" if m.hbm_serving_gpu_idx
+                  else "all GPUs")
+        m.hbm_bw_note = (f"Measured: DCGM_FI_PROF_DRAM_ACTIVE, mean over {_act['samples']} "
+                         f"samples of {_which}, × {_peak_txt}. Reads and writes together — "
+                         f"DRAM_ACTIVE does not separate them.")
+    elif m.tpot_ms > 0:
+        try:
+            _tp_bw = max(int(float(str(m.setup_tp_size).split()[0])), 1)
+            _tp_txt = f"TP={_tp_bw}"
+        except (TypeError, ValueError, IndexError):
+            _tp_bw, _tp_txt = 1, "TP unknown, taken as 1"
+        # m.model can be the placeholder "unknown"; take the first name that
+        # states a size.
+        _names = [str(x) for x in (m.setup_model, m.model,
+                                   m.setup_details.get("Model path", "")) if x]
+        _params = next((p for p in map(_k_model_params_from_name, _names) if p > 0), 0.0)
+        _dt = str(m.setup_dtype or "").lower() + " " + " ".join(_names).lower()
+        _wbytes = (0.5 if any(k in _dt for k in ("int4", "awq", "gptq", "fp4", "nf4"))
+                   else 1.0 if any(k in _dt for k in ("fp8", "int8")) else 2.0)
+        if _params <= 0:
+            m.hbm_bw_note = ("Not measured: no DCGM_FI_PROF_DRAM_ACTIVE samples, and the "
+                             "model name states no parameter count to estimate from.")
         else:
-            bytes_per_gpu = formula_bytes_per_gpu
-        tpot_s = m.tpot_ms / 1000.0
-        m.hbm_read_bw_gbs   = round(bytes_per_gpu / tpot_s / 1e9, 1)
-        m.hbm_write_bw_gbs  = round(m.hbm_read_bw_gbs * 0.12, 1)
-        m.hbm_bw_util_pct   = round(m.hbm_read_bw_gbs / m.hbm_peak_bw_gbs * 100, 1) \
-                              if m.hbm_peak_bw_gbs > 0 else 0.0
-        CL = 64
-        m.hbm_read_txn_M_s  = round(m.hbm_read_bw_gbs  * 1e9 / CL / 1e6, 1)
-        m.hbm_write_txn_M_s = round(m.hbm_write_bw_gbs * 1e9 / CL / 1e6, 1)
-        # Validity check: derived BW assumes steady-state decode. If TPOT is
-        # large (≥ 500 ms — implies prefill-dominated workload or long
-        # context), the formula understates HBM BW because the per-token
-        # latency includes far more than one weight load.
-        if m.tpot_ms >= 500:
-            m.hbm_estimate_caveat = (
-                f"⚠ TPOT = {m.tpot_ms:.0f} ms — too high for the decode-formula "
-                f"assumption. The derived HBM BW ({m.hbm_read_bw_gbs:.1f} GB/s) "
-                f"reflects only one weight pass per TPOT step; on prefill-heavy "
-                f"or long-context workloads the GPU actually does many more HBM "
-                f"transactions per output token (KV cache reads, attention scores, "
-                f"matrix-matrix multiplies). Enable DCGM_FI_PROF_DRAM_ACTIVE for "
-                f"silicon-measured HBM BW."
-            )
-        elif m.hbm_read_bw_gbs < 5 and m.gpu_util_pct_mean > 50:
-            # Low derived BW alongside high GPU util is another tell-tale.
-            m.hbm_estimate_caveat = (
-                f"⚠ GPU util {m.gpu_util_pct_mean:.0f}% but derived HBM BW only "
-                f"{m.hbm_read_bw_gbs:.1f} GB/s — the formula is likely "
-                f"under-estimating. Enable DCGM_FI_PROF_DRAM_ACTIVE for direct "
-                f"hardware HBM BW measurement."
-            )
+            _weights = _params * _wbytes / _tp_bw
+            _est = _weights / (m.tpot_ms / 1000.0) / 1e9
+            if m.hbm_peak_bw_gbs > 0 and _est > m.hbm_peak_bw_gbs:
+                m.hbm_bw_note = (f"Not measured: no DCGM_FI_PROF_DRAM_ACTIVE samples; the "
+                                 f"weights-per-decode-step estimate ({_est:,.0f} GB/s) exceeds "
+                                 f"the {_peak_txt}, so it is not shown.")
+            else:
+                m.hbm_bw_source = "estimate"
+                m.hbm_read_bw_gbs = round(_est, 1)
+                m.hbm_write_bw_gbs = round(_est * 0.12, 1)
+                m.hbm_bw_util_pct = (round(_est / m.hbm_peak_bw_gbs * 100, 1)
+                                     if m.hbm_peak_bw_gbs > 0 else 0.0)
+                m.hbm_bw_note = (f"Estimate (no DCGM_FI_PROF_DRAM_ACTIVE samples): weights per "
+                                 f"GPU ÷ TPOT = {_params / 1e9:g}B params × {_wbytes:g} B ÷ "
+                                 f"{_tp_txt} = {_weights / 1e9:.2f} GB ÷ {m.tpot_ms / 1000:.4f} s; "
+                                 f"write = 12% of read (heuristic); {_peak_txt}.")
+                # The estimate assumes one weight pass per output token.
+                if m.tpot_ms >= 500:
+                    m.hbm_estimate_caveat = (
+                        f"⚠ TPOT = {m.tpot_ms:.0f} ms — too high for the decode-formula "
+                        f"assumption. The derived HBM BW ({m.hbm_read_bw_gbs:.1f} GB/s) "
+                        f"reflects only one weight pass per TPOT step; on prefill-heavy "
+                        f"or long-context workloads the GPU does many more HBM "
+                        f"transactions per output token. Enable DCGM_FI_PROF_DRAM_ACTIVE "
+                        f"for measured HBM BW.")
+                elif m.hbm_read_bw_gbs < 5 and m.gpu_util_mean > 50:
+                    m.hbm_estimate_caveat = (
+                        f"⚠ GPU util {m.gpu_util_mean:.0f}% but derived HBM BW only "
+                        f"{m.hbm_read_bw_gbs:.1f} GB/s — the formula is likely "
+                        f"under-estimating. Enable DCGM_FI_PROF_DRAM_ACTIVE for measured "
+                        f"HBM BW.")
+    CL = 64
+    m.hbm_read_txn_M_s  = round(m.hbm_read_bw_gbs  * 1e9 / CL / 1e6, 1)
+    m.hbm_write_txn_M_s = round(m.hbm_write_bw_gbs * 1e9 / CL / 1e6, 1)
 
-    # Build a synthetic per-token HBM BW timeseries aligned with GPU util timeline
-    if not m.gpu_ts.empty:
+    # HBM BW over time: the measured series itself; an estimate is spread over
+    # the GPU-util timeline and stays labelled as an estimate.
+    if _act and m.hbm_peak_bw_gbs > 0:
+        m.hbm_bw_ts = pd.DataFrame([{
+            "time_sec": t,
+            "hbm_read_bw_gbs": round(p / 100.0 * m.hbm_peak_bw_gbs, 2),
+            "hbm_write_bw_gbs": 0.0,
+            "hbm_total_bw_gbs": round(p / 100.0 * m.hbm_peak_bw_gbs, 2),
+            "hbm_read_txn_M_s": round(p / 100.0 * m.hbm_peak_bw_gbs * 1e9 / CL / 1e6, 1),
+            "hbm_write_txn_M_s": 0.0,
+        } for t, p in _act["series"]])
+    elif m.hbm_bw_source == "estimate" and not m.gpu_ts.empty:
         if "gpu_idx" in m.gpu_ts.columns:
             gpu_agg = m.gpu_ts.groupby("time_sec").agg(
                 util=("gpu_util", "mean")).reset_index()
@@ -14767,20 +14807,28 @@ def chart_hbm_bandwidth(m: Metrics) -> str:
     ax = axes[0, 0]
     ax.fill_between(t, rd_bw, alpha=0.25, color="#22d3ee")
     ax.fill_between(t, wr_bw, alpha=0.25, color="#f97316")
-    ax.plot(t, rd_bw, color="#22d3ee", lw=1.8, label="HBM Read")
-    ax.plot(t, wr_bw, color="#f97316", lw=1.5, label="HBM Write", ls="--")
-    ax.axhline(m.hbm_peak_bw_gbs, color="#ef4444", lw=0.8, ls=":", alpha=0.5,
-               label=f"Peak {m.hbm_peak_bw_gbs:.0f} GB/s")
+    _meas = getattr(m, "hbm_bw_source", "") == "measured"
+    ax.plot(t, rd_bw, color="#22d3ee", lw=1.8,
+            label="HBM read + write (DCGM DRAM_ACTIVE)" if _meas else "HBM Read (est.)")
+    if not _meas:
+        ax.plot(t, wr_bw, color="#f97316", lw=1.5, label="HBM Write (est.)", ls="--")
+    if m.hbm_peak_bw_gbs > 0:
+        ax.axhline(m.hbm_peak_bw_gbs, color="#ef4444", lw=0.8, ls=":", alpha=0.5,
+                   label=f"Peak {m.hbm_peak_bw_gbs:.0f} GB/s ({m.hbm_peak_label})")
     ax.set_ylabel("GB/s", fontsize=9)
-    ax.set_title("HBM R/W Bandwidth Timeline", fontsize=10, fontweight="bold")
+    ax.set_title("HBM Bandwidth Timeline" + (" — measured" if _meas else " — estimate"),
+                 fontsize=10, fontweight="bold")
     if ax.get_legend_handles_labels()[0]: ax.legend(fontsize=8)
 
-    # 2. Read vs Write stacked area
+    # 2. Read vs Write stacked area (an estimate only; DCGM does not split them)
     ax2 = axes[0, 1]
-    ax2.fill_between(t, rd_bw, alpha=0.5, color="#22d3ee", label="Read")
-    ax2.fill_between(t, rd_bw, rd_bw + wr_bw, alpha=0.5, color="#f97316", label="Write")
+    ax2.fill_between(t, rd_bw, alpha=0.5, color="#22d3ee",
+                     label="Read + write" if _meas else "Read")
+    if not _meas:
+        ax2.fill_between(t, rd_bw, rd_bw + wr_bw, alpha=0.5, color="#f97316", label="Write")
     ax2.set_ylabel("GB/s (stacked)", fontsize=9)
-    ax2.set_title("HBM Stacked Read + Write BW", fontsize=10, fontweight="bold")
+    ax2.set_title("HBM BW (reads + writes, not separable)" if _meas
+                  else "HBM Stacked Read + Write BW (est.)", fontsize=10, fontweight="bold")
     if ax2.get_legend_handles_labels()[0]: ax2.legend(fontsize=8)
 
     # 3. Transaction rate timeline
@@ -14795,9 +14843,14 @@ def chart_hbm_bandwidth(m: Metrics) -> str:
 
     # 4. BW efficiency gauge (bar)
     ax4 = axes[1, 1]
-    cats   = ["Read BW\n(est.)", "Write BW\n(est.)", "Peak BW\nTheoretical"]
-    values = [m.hbm_read_bw_gbs, m.hbm_write_bw_gbs, m.hbm_peak_bw_gbs]
-    bar_c  = ["#22d3ee", "#f97316", "#ef444455"]
+    if _meas:
+        cats   = ["BW (DCGM)\nread + write", "Peak BW\nspec"]
+        values = [m.hbm_read_bw_gbs, m.hbm_peak_bw_gbs]
+        bar_c  = ["#22d3ee", "#ef444455"]
+    else:
+        cats   = ["Read BW\n(est.)", "Write BW\n(est.)", "Peak BW\nspec"]
+        values = [m.hbm_read_bw_gbs, m.hbm_write_bw_gbs, m.hbm_peak_bw_gbs]
+        bar_c  = ["#22d3ee", "#f97316", "#ef444455"]
     bars   = ax4.bar(cats, values, color=bar_c, alpha=0.85, width=0.5)
     for bar, val in zip(bars, values):
         ax4.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 5,
@@ -19041,29 +19094,29 @@ def build_html(m: Metrics, bottlenecks: list[dict], recs: list[dict],
     # ── HBM/DRAM formula pre-computation (needed before formula_rows loop) ────
     _safe_tpot   = m.tpot_ms if m.tpot_ms > 0 else None
     _safe_hbm_bw = m.hbm_read_bw_gbs if m.hbm_read_bw_gbs > 0 else None
-    min_tpot_ms  = (_safe_hbm_bw / m.hbm_peak_bw_gbs * 1000) \
-                   if (_safe_hbm_bw and m.hbm_peak_bw_gbs > 0) else 0
+    # Theoretical min TPOT = weights per GPU ÷ HBM peak = TPOT × (weights ÷
+    # TPOT) ÷ peak.  Only the weights estimate carries a per-token weight
+    # volume; a measured DRAM_ACTIVE share bounds nothing per token.
+    min_tpot_ms  = (m.tpot_ms * _safe_hbm_bw / m.hbm_peak_bw_gbs) \
+                   if (m.hbm_bw_source == "estimate" and _safe_hbm_bw and _safe_tpot
+                       and m.hbm_peak_bw_gbs > 0) else 0
     gap_label    = (f"{(_safe_tpot / min_tpot_ms):.1f}× above theoretical min"
                     if (min_tpot_ms > 0 and _safe_tpot) else "N/A (TPOT not measured)")
     rw_r         = m.dram_read_bw_gbs / max(m.dram_write_bw_gbs, 0.001)
-    _hbm_example = (
-        f"Example: 70B FP16 / 8 GPUs = 17.5 GB per GPU\n"
-        f"  → 17.5 GB / {max(m.tpot_ms, 0.001)/1000:.4f}s = {m.hbm_read_bw_gbs:.1f} GB/s\n\n"
-        if m.tpot_ms > 0 else "TPOT = 0 ms (metrics unavailable for this run)\n\n"
-    )
     _hbm_floor = (
-        f"Observed {m.tpot_ms:.1f} ms = {(m.tpot_ms/min_tpot_ms):.1f}× above floor."
-        if min_tpot_ms > 0 else "TPOT not available for this run."
-    )
+        f"Theoretical min TPOT = weights ÷ HBM peak = {min_tpot_ms:.2f} ms/tok; "
+        f"observed {m.tpot_ms:.1f} ms = {(m.tpot_ms/min_tpot_ms):.1f}× above that floor."
+        if min_tpot_ms > 0 else "")
     _METRIC_FORMULAS_EXTRA = [
-        ("HBM Read BW (est.)", "GB/s", "Derived · TPOT (sglang_summary) + model architecture",
-         "model_bytes_per_GPU / TPOT_s\n"
-         "= (params × 2 bytes / n_gpus) / (tpot_ms / 1000)\n\n"
-         + _hbm_example
-         + "Timeseries modulated by GPU util % (nvidia-smi)",
-         "nsys HBM counters inactive in this profile (all = 1%). "
-         f"Theoretical min TPOT = model_bytes / HBM_peak_BW × 1000 = {min_tpot_ms:.1f} ms/tok. "
-         + _hbm_floor),
+        ("HBM BW", "GB/s",
+         "gpu_timeseries.csv hbm_bw_pct ← DCGM_FI_PROF_DRAM_ACTIVE (serving GPUs); "
+         "GPU model HBM spec",
+         "measured: mean(DRAM_ACTIVE over serving GPUs) × HBM spec  [reads + writes]\n"
+         "else estimate: params × bytes/param ÷ TP ÷ TPOT_s  [weights read per decode step]\n\n"
+         + _esc(m.hbm_bw_note or "No HBM bandwidth figure for this run."),
+         "DRAM_ACTIVE is the share of time the HBM interface was busy; it does not "
+         "split reads from writes. The estimate counts weights only (not KV reads) "
+         "and is dropped when it exceeds the device peak. " + _hbm_floor),
         ("HBM Read Txns/s", "M/s", "Derived · HBM Read BW",
          "HBM_read_BW_GB_s × 10⁹ / 64  [transactions/s]\n"
          "64 bytes = A100 HBM2e cache-line size\n\n"
@@ -19134,16 +19187,34 @@ def build_html(m: Metrics, bottlenecks: list[dict], recs: list[dict],
                 (f'<div style="font-size:10px;color:#64748b;margin-top:1px;overflow-wrap:anywhere;word-break:break-word;line-height:1.45;">{sub}</div>' if sub else '') +
                 f'</div>')
 
-    hbm_kpi_cards = "".join([
-        bw_card("HBM Read BW",  f"{m.hbm_read_bw_gbs:.0f}",  "GB/s", "#22d3ee",
-                f"{m.hbm_read_txn_M_s:.0f} M txns/s"),
-        bw_card("HBM Write BW", f"{m.hbm_write_bw_gbs:.0f}", "GB/s", "#f97316",
-                f"{m.hbm_write_txn_M_s:.0f} M txns/s"),
-        bw_card("HBM BW Util",  f"{m.hbm_bw_util_pct:.1f}",  "%",    "#a78bfa",
-                f"of {m.hbm_peak_bw_gbs:.0f} GB/s peak"),
-        bw_card("HBM Peak BW",  f"{m.hbm_peak_bw_gbs:.0f}",  "GB/s", "#475569",
-                "A100 HBM2e theoretical"),
-    ]) if m.hbm_read_bw_gbs > 0 else '<div style="color:#64748b;font-size:11px">HBM BW data not available</div>'
+    _peak_card = bw_card("HBM Peak BW",
+                         f"{m.hbm_peak_bw_gbs:.0f}" if m.hbm_peak_bw_gbs > 0 else "unknown",
+                         "GB/s" if m.hbm_peak_bw_gbs > 0 else "", "#475569",
+                         f"{m.hbm_peak_label} spec" if m.hbm_peak_label else "GPU model not in the spec table")
+    if m.hbm_bw_source == "measured":
+        hbm_kpi_cards = "".join([
+            bw_card("HBM BW (read + write)",
+                    f"{m.hbm_read_bw_gbs:.0f}" if m.hbm_peak_bw_gbs > 0 else "—", "GB/s", "#22d3ee",
+                    f"measured · {m.hbm_read_txn_M_s:.0f} M txns/s"),
+            bw_card("HBM BW Util", f"{m.hbm_bw_util_pct:.1f}", "%", "#a78bfa",
+                    "DCGM DRAM_ACTIVE · share of time the HBM interface was busy"),
+            _peak_card,
+        ])
+    elif m.hbm_bw_source == "estimate":
+        hbm_kpi_cards = "".join([
+            bw_card("HBM Read BW (est.)", f"{m.hbm_read_bw_gbs:.0f}", "GB/s", "#22d3ee",
+                    f"weights ÷ TPOT · {m.hbm_read_txn_M_s:.0f} M txns/s"),
+            bw_card("HBM Write BW (est.)", f"{m.hbm_write_bw_gbs:.0f}", "GB/s", "#f97316",
+                    "12% of read (heuristic)"),
+            bw_card("HBM BW Util (est.)", f"{m.hbm_bw_util_pct:.1f}", "%", "#a78bfa",
+                    f"of {m.hbm_peak_bw_gbs:.0f} GB/s peak" if m.hbm_peak_bw_gbs > 0 else "peak unknown"),
+            _peak_card,
+        ])
+    else:
+        hbm_kpi_cards = '<div style="color:#64748b;font-size:11px">HBM BW data not available</div>'
+    if m.hbm_bw_note:
+        hbm_kpi_cards += (f'<div class="hbm-bw-note" style="flex-basis:100%;font-size:10px;color:#64748b;'
+                          f'margin-top:4px">{_esc(m.hbm_bw_note)}</div>')
 
     # Surface the caveat banner when the TPOT-derived HBM BW is unreliable
     # for this workload (e.g. prefill-dominated, long context, or otherwise
@@ -20542,38 +20613,30 @@ BW degradation (§C45/D60 bandwidth_degradation):
 §F75 HBM free (GB)     : DCGM_FI_DEV_FB_FREE [MiB] × 1,048,576 / 1e9
 §F76 HBM BW active %   : DCGM_FI_PROF_DRAM_ACTIVE × 100
                          (fraction of cycles HBM is actively transferring)
-§F77 HBM peak BW (GB/s): 2,000 GB/s (A100 HBM2e specification)
+§F77 HBM peak BW (GB/s): HBM spec of the GPU model = {(f"{m.hbm_peak_bw_gbs:g} GB/s ({_esc(m.hbm_peak_label)})" if m.hbm_peak_bw_gbs > 0 else "unknown (GPU model not in the spec table)")}
 
-Derived HBM Read BW (when DCGM_FI_PROF_DRAM_ACTIVE unavailable):
-  ASSUMPTION: pure steady-state decode (one weight pass per output token).
-  Invalid when TPOT >> ~200 ms (prefill-heavy or long context — see caveat
-  banner above the HBM tiles when this fires).
+HBM BW (measured, preferred):
+  mean over samples of [mean over serving GPUs of DRAM_ACTIVE] × HBM spec   [GB/s]
+  reads + writes together — DRAM_ACTIVE does not separate them
 
-  When hbm_used_mb_mean > 0 (measured): bytes_per_gpu = hbm_used × 0.85
-    (better — captures actual weight footprint under any quantization)
-  Otherwise: bytes_per_gpu = n_params × 2 / n_gpus  (assumes FP16 weights)
+HBM Read BW (estimate, only when there are no DRAM_ACTIVE samples):
+  weights per GPU = n_params (from the model name) × bytes/param ÷ TP
+  hbm_read_bw     = weights per GPU / (tpot_ms / 1000)               [GB/s]
+  dropped when it exceeds the HBM spec; write = 12% of read (heuristic)
+  assumes one weight pass per output token (steady-state decode)
 
-  hbm_read_bw = bytes_per_gpu / (tpot_ms / 1000)   [GB/s]
-  e.g. FP16 70B / 8 GPUs: 17.5 GB → 17.5 / 0.024s = 729 GB/s
+HBM Txns/s               : BW × 10⁹ / 64  [M/s]   (64 B cache line)
+Min TPOT (estimate only) : weights per GPU / HBM spec  [ms/tok]
 
-HBM Read Txns/s  : hbm_read_bw × 10⁹ / 64  [M/s]
-                   64B = A100 HBM2e cache-line size
-HBM Write BW     : hbm_read_bw × 0.12  (empirical: writes ≈12% of reads in decode)
-HBM Write Txns/s : hbm_write_bw × 10⁹ / 64  [M/s]
-
-Min TPOT (BW-limited): model_bytes_per_gpu / HBM_peak × 1000  [ms/tok]
-TPOT gap factor      : observed_tpot / min_tpot  (>1 = compute or other overhead)</code>
+This run: {_esc(m.hbm_bw_note or "no HBM bandwidth figure")}</code>
       <div class="fml-note">DCGM_FI_PROF_DRAM_ACTIVE requires DCGM profiling mode enabled. When absent, derivation from TPOT is accurate during pure decode phases (single large request). During batched prefill, TPOT-derived HBM BW overestimates because TPOT includes compute overhead beyond just memory reads.</div>
     </div>
   </details>
   <div style="background:#f1f5f9;border-left:3px solid #22d3ee;border-radius:0 6px 6px 0;
               padding:10px 14px;margin-top:10px;font-size:11px;color:#334155;line-height:1.6">
     <b style="color:#0f172a">Derivation:</b>
-    HBM Read BW = model_bytes_per_GPU / TPOT_s
-    = (params × 2B / n_gpus) / (tpot_ms / 1000).
-    Theoretical min TPOT = model_bytes_per_GPU / HBM_peak_BW × 1000 = {min_tpot_ms:.1f} ms/tok.
-    Observed TPOT {m.tpot_ms:.1f} ms → {gap_label}.
-    HBM util = HBM_read_BW / {m.hbm_peak_bw_gbs:.0f} GB/s = {m.hbm_bw_util_pct:.1f}%.
+    {_esc(m.hbm_bw_note or "No HBM bandwidth figure for this run.")}
+    {(f"Theoretical min TPOT = weights ÷ HBM spec = {min_tpot_ms:.2f} ms/tok; observed TPOT {m.tpot_ms:.1f} ms → {gap_label}." if min_tpot_ms > 0 else "")}
     Transactions = BW × 10⁹ / 64 bytes (cache-line size).
   </div>
 </div>
@@ -23290,8 +23353,12 @@ A run that moves down without moving right = TTFT improved from a non-caching op
             "write_txn_M_s":  round(m.hbm_write_txn_M_s, 1),
             "peak_bw":        round(m.hbm_peak_bw_gbs, 0),
             "tpot_ms":        round(m.tpot_ms, 2),
-            "min_tpot_ms":    round(m.hbm_read_bw_gbs / m.hbm_peak_bw_gbs * 1000
-                                    if (m.hbm_peak_bw_gbs > 0 and m.hbm_read_bw_gbs > 0) else 0, 2),
+            # weights ÷ peak = TPOT × (weights ÷ TPOT) ÷ peak; only the
+            # weights estimate has a per-token weight volume to bound.
+            "min_tpot_ms":    round(m.tpot_ms * m.hbm_read_bw_gbs / m.hbm_peak_bw_gbs
+                                    if (m.hbm_bw_source == "estimate" and m.hbm_peak_bw_gbs > 0
+                                        and m.hbm_read_bw_gbs > 0) else 0, 2),
+            "bw_source":      m.hbm_bw_source,
         })
         dram_cmp.append({
             "label":           label,

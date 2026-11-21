@@ -397,6 +397,47 @@ def serving_gpu_hbm(rows, count: float) -> dict:
             "gpus_present": len(stats), "source": src}
 
 
+def hbm_bandwidth_from_activity(rows, serving_idx=None, peak_gbs: float = 0.0) -> dict:
+    """HBM bandwidth measured by DCGM, for the serving GPUs.
+
+    `hbm_bw_pct` in gpu_timeseries is DCGM_FI_PROF_DRAM_ACTIVE x 100: the
+    share of time the HBM interface was busy, reads and writes together.  The
+    serving GPUs are averaged per sample, then over the window; bandwidth is
+    that share of the device's HBM spec.  Returns {} when no sample carries a
+    non-zero activity reading (not collected), else {"util_pct", "bw_gbs"
+    (0 when the peak is unknown), "series" [(time_sec, pct)], "samples"}.
+    """
+    keep = {int(i) for i in serving_idx} if serving_idx else None
+    per_t: dict = {}
+    for r in rows or []:
+        try:
+            idx = int(float(r.get("gpu_idx")))
+            pct = float(r.get("hbm_bw_pct"))
+            t = float(r.get("time_sec"))
+        except (TypeError, ValueError):
+            continue
+        if pct != pct or (keep is not None and idx not in keep):
+            continue
+        per_t.setdefault(t, []).append(pct)
+    if not per_t or not any(v > 0 for vals in per_t.values() for v in vals):
+        return {}
+    series = [(t, sum(v) / len(v)) for t, v in sorted(per_t.items())]
+    util = sum(p for _, p in series) / len(series)
+    return {"util_pct": util, "bw_gbs": util / 100.0 * peak_gbs if peak_gbs > 0 else 0.0,
+            "series": series, "samples": len(series)}
+
+
+def model_params_from_name(name: str) -> float:
+    """Parameter count from a size token in a model name ("Qwen2.5-0.5B" -> 0.5e9).
+
+    0 when the name states no size.  The token must not follow a digit, so
+    "31b" never reads as "1b"; the first size token wins, so a version number
+    ("Qwen2.5") is not mistaken for a size.
+    """
+    m = re.search(r"(?<![\d.])(\d+(?:\.\d+)?)\s*b(?![a-z])", str(name or "").lower())
+    return float(m.group(1)) * 1e9 if m else 0.0
+
+
 def resolve_gpu_hbm(gpu_summary: "dict | None" = None,
                     setup: "dict | None" = None,
                     gpu_config: "dict | None" = None,
@@ -950,11 +991,18 @@ _HBM_SPEC_GBS = (
     (r"H100.*(?:NVL)", 0, 3900.0, "H100 NVL HBM3"),
     (r"H100.*PCIe", 0, 2000.0, "H100 PCIe HBM2e"),
     (r"H100", 0, 3350.0, "H100 SXM HBM3"),
+    (r"H800", 0, 3350.0, "H800 HBM3"),
+    (r"H20\b", 0, 4000.0, "H20 HBM3"),
+    (r"A100.*PCIe", 60, 1935.0, "A100 PCIe 80 GB HBM2e"),
     (r"A100", 60, 2039.0, "A100 80 GB HBM2e"),
     (r"A100", 0, 1555.0, "A100 40 GB HBM2"),
+    (r"A800", 0, 2039.0, "A800 HBM2e"),
+    (r"B100", 0, 8000.0, "B100 HBM3e"),
+    (r"V100", 0, 900.0, "V100 HBM2"),
     (r"MI300X", 0, 5300.0, "MI300X HBM3"),
     (r"MI250X?", 0, 3277.0, "MI250X HBM2e"),
     (r"L40S", 0, 864.0, "L40S GDDR6"),
+    (r"L40\b", 0, 864.0, "L40 GDDR6"),
     (r"A10G?\b", 0, 600.0, "A10 GDDR6"),
     (r"L4\b", 0, 300.0, "L4 GDDR6"),
 )

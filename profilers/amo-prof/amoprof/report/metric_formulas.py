@@ -147,13 +147,18 @@ _RAW: Dict[str, str] = {
                   "gpu_timeseries.csv ← nvidia-smi memory.used/total",
     "gpu power": "max(power_w[i,t])  [W]  · "
                  "gpu_timeseries.csv ← nvidia-smi power.draw",
-    "hbm read bw": "model_bytes_per_GPU ÷ TPOT_s = "
-                   "(params × 2 bytes ÷ n_gpus) ÷ (tpot_ms ÷ 1000)  [GB/s]  "
-                   "(derived — nsys HBM counters inactive)",
+    "hbm bw (read + write)": "mean(DCGM_FI_PROF_DRAM_ACTIVE over serving GPUs) × "
+                             "HBM spec of the GPU model  [GB/s]  (reads + writes together)",
+    "hbm read bw (est.)": "params × bytes/param ÷ TP ÷ (tpot_ms ÷ 1000)  [GB/s]  "
+                          "(weights per decode step; only without DCGM DRAM_ACTIVE; "
+                          "dropped when above the HBM spec)",
+    "hbm write bw (est.)": "HBM_read_BW (est.) × 0.12  [GB/s]  (heuristic write:read ratio)",
+    "hbm bw util (est.)": "HBM_read_BW (est.) ÷ HBM spec × 100  [%]",
+    "hbm read bw": "params × bytes/param ÷ TP ÷ (tpot_ms ÷ 1000)  [GB/s]  "
+                   "(estimate, only without DCGM DRAM_ACTIVE)",
     "hbm write bw": "HBM_read_BW × 0.12  [GB/s]  "
-                    "(empirical write:read ratio for attention workloads)",
-    "hbm bw util": "HBM_read_BW ÷ hbm_peak_bw_gbs × 100  [%]",
-    "hbm peak bw": "device HBM2e theoretical peak from GPU model lookup  [GB/s]",
+                    "(heuristic write:read ratio; estimate only)",
+    "hbm peak bw": "HBM spec of the GPU model (gpu_config name + memory size)  [GB/s]",
     "hbm read txns/s": "HBM_read_BW × 10⁹ ÷ 64  [txn/s]  "
                        "(64 B = HBM2e cache line)",
     "hbm write txns/s": "HBM_write_BW × 10⁹ ÷ 64  [txn/s]  "

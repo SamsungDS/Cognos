@@ -1607,6 +1607,7 @@ try:
         mb_from_bytes as _k_mb_from_bytes, GIB_TO_GB as _K_GIB_TO_GB,
         resolve_gpu_hbm as _resolve_gpu_hbm,
         gpu_rows_from_csv as _k_gpu_rows_from_csv,
+        gpu_hbm_bandwidth_gbs as _k_gpu_hbm_bw,
         resolve_hbm_breakdown as _k_resolve_hbm_breakdown,
         lagged_pearson as _k_lagged_pearson,
         partial_pearson as _k_partial_pearson,
@@ -1641,6 +1642,7 @@ except Exception:  # pragma: no cover - standalone/bundled execution
         mb_from_bytes as _k_mb_from_bytes, GIB_TO_GB as _K_GIB_TO_GB,
         resolve_gpu_hbm as _resolve_gpu_hbm,
         gpu_rows_from_csv as _k_gpu_rows_from_csv,
+        gpu_hbm_bandwidth_gbs as _k_gpu_hbm_bw,
         resolve_hbm_breakdown as _k_resolve_hbm_breakdown,
         lagged_pearson as _k_lagged_pearson,
         partial_pearson as _k_partial_pearson,
@@ -8165,22 +8167,11 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         # Derived GB/s, only when the device model resolves to a known peak.
         # No guessing: an unrecognised GPU contributes no GB/s series rather
         # than a number derived from the wrong peak.
-        _HBM_PEAK_GBS = {
-            "a100-sxm4-40gb": 1555.0, "a100-pcie-40gb": 1555.0,
-            "a100-sxm4-80gb": 2039.0, "a100-pcie-80gb": 1935.0,
-            "h100-sxm5-80gb": 3350.0, "h100-pcie-80gb": 2000.0,
-            "h200": 4800.0, "h800": 3350.0, "a800": 2039.0,
-            "b200": 8000.0, "b100": 8000.0, "gb200": 8000.0,
-            "h20": 4000.0, "l40s": 864.0, "l40": 864.0,
-            "mi300x": 5300.0, "v100-sxm2-32gb": 900.0, "v100": 900.0,
-        }
-        _hbm_peak_gbs = 0.0
+        # One spec table (metric_kernels), shared with the End Report.
         try:
-            _gname = str(_gpu_cfg.get("gpu_name", "") or gpu_desc or "").lower().replace("nvidia ", "").strip()
-            for _k, _v in _HBM_PEAK_GBS.items():
-                if _k in _gname.replace(" ", "-"):
-                    _hbm_peak_gbs = _v
-                    break
+            _hbm_peak_gbs = _k_gpu_hbm_bw(
+                str(_gpu_cfg.get("gpu_name", "") or gpu_desc or ""),
+                _safe_float(_gpu_cfg.get("hbm_per_gpu_gb", 0)) or hbm_total)[0]
         except Exception:
             _hbm_peak_gbs = 0.0
         _hbm_bw_gbs_series = ([v / 100.0 * _hbm_peak_gbs for v in _hbm_bw_util_series]
