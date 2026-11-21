@@ -1281,7 +1281,8 @@ _RANK_LABELS_RE = re.compile(
 RANK_REPLICA_TOL = 0.01
 
 
-def rank_combine_rule(rank_deltas, tol: float = RANK_REPLICA_TOL) -> dict:
+def rank_combine_rule(rank_deltas, tol: float = RANK_REPLICA_TOL,
+                      replicas: bool = False) -> dict:
     """Max or sum across the ranks of one label set, decided from the data.
 
     A KV-movement token counter is exported once per rank.  Whether those
@@ -1300,6 +1301,13 @@ def rank_combine_rule(rank_deltas, tol: float = RANK_REPLICA_TOL) -> dict:
     and they are summed.  A rule hard-coded either way is wrong for one of
     those layouts, and silently so.
 
+    `replicas=True` says the topology already answers it: the series carry an
+    explicit dp_rank, so ranks that share one differ only in tp/pp/ep and hold
+    shards of the same tokens.  Then the max is taken whatever the spread --
+    ranks drift apart when one misses a scrape or restarts a moment later,
+    and summing them on that drift reported a TP=8 run's backups at 7.4x
+    the KV it generated.
+
     Returns {rule: "max" | "sum" | "single", ranks, spread_pct, reason}.
     """
     d = [float(x) for x in (rank_deltas or [])
@@ -1313,6 +1321,12 @@ def rank_combine_rule(rank_deltas, tol: float = RANK_REPLICA_TOL) -> dict:
         return {"rule": "max", "ranks": n, "spread_pct": 0.0,
                 "reason": f"{n} ranks, all idle"}
     spread = (hi - lo) / hi
+    if replicas:
+        return {"rule": "max", "ranks": n, "spread_pct": spread * 100.0,
+                "reason": (f"{n} ranks of one dp_rank — shards of the same tokens, "
+                           f"counted once"
+                           + (f" (they drifted {spread * 100:.1f}% apart; the max is kept)"
+                              if spread > tol else ""))}
     if spread <= tol:
         return {"rule": "max", "ranks": n, "spread_pct": spread * 100.0,
                 "reason": (f"{n} ranks agreed within {spread * 100:.2f}% — "
@@ -1399,7 +1413,8 @@ def window_counter_series(rows, candidates, meta: "dict | None" = None):
                 t = counter_window_total([[v for v in (_num(r, c) for r in rows)
                                            if v == v]])
                 deltas.append(t["total"] if t["present"] else float("nan"))
-            rule = rank_combine_rule(deltas)
+            # A label set naming its dp_rank holds one DP replica's ranks.
+            rule = rank_combine_rule(deltas, replicas="dp_rank=" in key)
             rules.append(rule)
             combine[key] = sum if rule["rule"] == "sum" else max
         if meta is not None:

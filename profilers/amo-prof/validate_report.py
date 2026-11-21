@@ -294,6 +294,17 @@ def validate_html(html: str, label: str) -> Result:
                     "CHARTS HBM composition bands sum to device capacity",
                     f"{' + '.join(f'{b:g}' for b in bands)} = {sum(bands):.1f} GB vs {dev:g} GB")
 
+    # KV movement cannot exceed what it moves: backups are of KV already
+    # computed, prefetch serves reused prompt tokens.  A TP=8 run printed
+    # 735.7% and 201.2% -- per-rank counters added up eight times.
+    _tu = _text(unesc)
+    for mm in re.finditer(r"Backed up to [^:]{1,12}: [\d,]+ tokens = ([\d.]+)% of the KV generated", _tu):
+        r.check(float(mm.group(1)) <= 110.0,
+                "TILES L3 activity backups do not exceed the KV generated", mm.group(0)[:120])
+    for mm in re.finditer(r"prefetched from [^:]{1,12}: [\d,]+ tokens = ([\d.]+)% of the [\d,]+ reused", _tu):
+        r.check(float(mm.group(1)) <= 110.0,
+                "TILES L3 activity prefetch does not exceed the reused tokens", mm.group(0)[:120])
+
     # The KV tier-cost card prints one calculation: the formula box's operands
     # multiply out to its results, and the tiles show those same results.
     # The formula once printed the cached-token count while the tiles had

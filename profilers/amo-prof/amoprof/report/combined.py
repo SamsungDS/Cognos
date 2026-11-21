@@ -4188,6 +4188,11 @@ def _amoprof_fmt_tokens(v: float) -> str:
 
 
 
+# A window can catch backups or prefetches of KV computed just before it
+# starts; beyond 10% over its reference a counter is not physical.
+_KV_BOUND_SLACK = 1.10
+
+
 def _kv_token_delta(raw_dir, candidates) -> "float | None":
     """Window delta of a KV-movement token counter, counted once across ranks.
 
@@ -6942,23 +6947,61 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         def _times(a, b):
             return f"{a / b:.1f}×" if b > 0 else "n/a"
 
+        # Physical bounds.  A token's KV is backed up only after it is
+        # computed, and prefetch serves reused prompt tokens, so neither
+        # counter can exceed its reference by more than window-edge slack.  A
+        # TP=8 run printed backups at 735.7% of the KV generated and prefetch
+        # at 201.2% of reuse: per-rank counters summed, eight times over.  A
+        # counter past its bound is reported as inconsistent, never as a ratio.
+        _tp_n = int(tp_count) if tp_count and tp_count > 1 else 0
+        _rank_rules = (sglang.get("kv_rank_rules") or {}) if isinstance(sglang, dict) else {}
+
+        def _over(val, ref):
+            return ref > 0 and val > ref * _KV_BOUND_SLACK
+
+        def _bound_note(val, ref, what):
+            r = val / ref
+            tp_hint = ""
+            if _tp_n and abs(r / _tp_n - 1) <= 0.15:
+                tp_hint = (f" The excess is {r:.2f}× — close to TP={_tp_n}, the signature of the "
+                           f"{_tp_n} per-rank counters being added up; counted once it would be "
+                           f"{val / _tp_n:,.0f} tokens = {_pct(val / _tp_n, ref)}.")
+            return (f"<strong>more than the {ref:,.0f} {what} ({r:.2f}×), which the counter "
+                    f"cannot reach</strong>, so it is not interpreted here.{tp_hint}")
+
+        def _rule_txt(metric):
+            rr = _rank_rules.get(metric) or []
+            return "; ".join(x.get("reason", "") for x in rr if x.get("rule") != "single")
+
+        _bk_over = _over(_bk_t, _kv_generated)
+        _pf_over = _over(_pf_t, _reused)
+        _rules_seen = "; ".join(dict.fromkeys(
+            t for t in (_rule_txt("sglang_backuped_tokens_total"),
+                        _rule_txt("sglang_prefetched_tokens_total")) if t))
+
         findings_items.append(finding(
             f"{_tier} ACTIVITY · {_tier_long.split(' ', 1)[1].strip('()').upper() if ' ' in _tier_long else 'BACKING TIER'}",
-            (f'Window totals from SGLang HiCache counters (one count per token; TP ranks are not '
-             f'double-counted). KV generated in the run = {_computed:,.0f} computed prompt + '
+            (f'Window totals from SGLang HiCache counters'
+             + (f' (ranks: {_html.escape(_rules_seen)})' if _rules_seen else '')
+             + f'. KV generated in the run = {_computed:,.0f} computed prompt + '
              f'{_output:,.0f} output tokens = <strong>{_kv_generated:,.0f} tokens</strong> '
              f'(≈ {_kv_gen_gb:,.1f} GB at {_k_kb_from_bytes(kv_bytes_tok_kb * 1024):.0f} KB/token).'
              f'<ul style="margin:6px 0 0 18px;padding:0">'
-             f'<li><strong>Backed up to {_tier}:</strong> {_bk_t:,} tokens = '
-             f'<strong>{_pct(_bk_t, _kv_generated)} of the KV generated</strong>. '
-             + ('Close to 100% means write-through: nearly every new KV block is copied to '
-                f'{_tier}, which costs {_tier} write bandwidth whether or not it is reused.'
-                if _kv_generated > 0 and _bk_t / _kv_generated > 0.8 else
-                f'Only part of the new KV reaches {_tier}; the rest is dropped on eviction.')
+             f'<li><strong>Backed up to {_tier}:</strong> {_bk_t:,} tokens '
+             + (f'— {_bound_note(_bk_t, _kv_generated, "KV tokens generated")}'
+                if _bk_over else
+                f'= <strong>{_pct(_bk_t, _kv_generated)} of the KV generated</strong>. '
+                + ('Close to 100% means write-through: nearly every new KV block is copied to '
+                   f'{_tier}, which costs {_tier} write bandwidth whether or not it is reused.'
+                   if _kv_generated > 0 and _bk_t / _kv_generated > 0.8 else
+                   f'Only part of the new KV reaches {_tier}; the rest is dropped on eviction.'))
              + '</li>'
-             f'<li><strong>{_tier} value-add — prefetched from {_tier}:</strong> {_pf_t:,} tokens = '
-             f'<strong>{_pct(_pf_t, _reused)} of the {_reused:,.0f} reused (cache-hit) prompt tokens</strong>, '
-             f'i.e. prefill that {_tier} saved from recompute. '
+             f'<li><strong>{_tier} value-add — prefetched from {_tier}:</strong> {_pf_t:,} tokens '
+             + (f'— {_bound_note(_pf_t, _reused, "reused (cache-hit) prompt tokens")} '
+                if _pf_over else
+                f'= <strong>{_pct(_pf_t, _reused)} of the {_reused:,.0f} reused (cache-hit) prompt tokens</strong>, '
+                f'i.e. prefill that {_tier} saved from recompute. ')
+             + f''
              f'The {_lb_t:,} L2→L1 load-back tokens are restores from host DRAM (L2), not from {_tier}: '
              f'they show how often KV evicted from HBM was still in L2 '
              f'({_times(_lb_t, _reused)} the reused tokens; above 1× means the same KV was restored more than once).</li>'
@@ -6979,9 +7022,17 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
              + (f'Per-IO latency, queue depth and hot-LBA regions of the local SSD need block telemetry: '
                 f're-collect with <code>--enable-blktrace</code> if they matter for sizing.'
                 if _is_local else '')),
-            plain=(f"{_tier_long}: {_bk_t:,} tokens backed up = {_pct(_bk_t, _kv_generated)} of the "
-                   f"{_kv_generated:,.0f} KV tokens generated; {_pf_t:,} prefetched from {_tier} = "
-                   f"{_pct(_pf_t, _reused)} of reused prompt tokens; {_lb_t:,} L2→L1 load-back are host-DRAM restores; "
+            plain=(f"{_tier_long}: {_bk_t:,} tokens backed up "
+                   + (f"— more than the {_kv_generated:,.0f} KV tokens generated, so the counter is inconsistent in this window"
+                      + (f" (≈ TP={_tp_n}× too high)" if _tp_n and abs(_bk_t / _kv_generated / _tp_n - 1) <= 0.15 else "")
+                      if _bk_over else
+                      f"= {_pct(_bk_t, _kv_generated)} of the {_kv_generated:,.0f} KV tokens generated")
+                   + f"; {_pf_t:,} prefetched from {_tier} "
+                   + (f"— more than the {_reused:,.0f} reused prompt tokens, so the counter is inconsistent"
+                      + (f" (≈ TP={_tp_n}× too high)" if _tp_n and abs(_pf_t / _reused / _tp_n - 1) <= 0.15 else "")
+                      if _pf_over else
+                      f"= {_pct(_pf_t, _reused)} of reused prompt tokens")
+                   + f"; {_lb_t:,} L2→L1 load-back are host-DRAM restores; "
                    f"{_ev_t:,} evicted = {_times(_ev_t, _prompt + _output)} the tokens processed. "
                    f"Token_Reuse_Density {_reuse_density:,.0f} reused tokens/GB KV "
                    f"({'good' if _reuse_density > 100 else 'limited'} fit for prefix acceleration).")))

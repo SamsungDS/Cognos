@@ -2152,7 +2152,8 @@ def _combine_rank_series(df: "pd.DataFrame") -> "tuple[pd.DataFrame, list]":
         for c in wide.columns:
             t = _k_counter_total([wide[c].dropna().tolist()])
             deltas.append(t["total"] if t["present"] else float("nan"))
-        rule = _k_rank_combine_rule(deltas)
+        # Series that name their dp_rank hold one DP replica's ranks here.
+        rule = _k_rank_combine_rule(deltas, replicas="dp_rank" in set_cols)
         rules.append(rule)
         parts.append(wide.sum(axis=1, min_count=1) if rule["rule"] == "sum"
                      else wide.max(axis=1))
