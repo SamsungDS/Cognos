@@ -1294,14 +1294,17 @@ def _chart_qd_distribution(qd_dist: list[dict]) -> dict | None:
 
 
 
-def _chart_kv_tiers(sglang: list[dict]) -> dict | None:
+def _chart_kv_tiers(sglang: list[dict], include_l3: bool = True) -> dict | None:
+    """`include_l3=False` (no L3 backend configured) leaves out the storage
+    tier and the movement-counter fallback, which is only about that tier."""
     if not sglang:
         return None
     ts = _col(sglang, "time_sec")
     xs = _ts_to_dates(ts)
     dev_col = _find_col(sglang, "cached_tokens_total[source=device]")
     host_col = _find_col(sglang, "cached_tokens_total[source=host]")
-    storage_col = _find_col(sglang, "cached_tokens_total[source=storage]")
+    storage_col = (_find_col(sglang, "cached_tokens_total[source=storage]")
+                   if include_l3 else None)
     traces = []
     if dev_col:
         traces.append({"x": xs, "y": _col(sglang, dev_col),
@@ -1330,7 +1333,7 @@ def _chart_kv_tiers(sglang: list[dict]) -> dict | None:
     # backuped_tokens_total or prefetched_tokens_total prove L3 (local storage) use;
     # load_back-only (L2→L1 restore) and evicted-only are ambiguous/cache-pressure signals and
     # must not create L3 (local storage) charts.
-    if not traces:
+    if not traces and include_l3:
         bk_col = _find_col(sglang, "backuped_tokens_total")
         pf_col = _find_col(sglang, "prefetched_tokens_total")
         lb_col = _find_col(sglang, "load_back_tokens_total")
@@ -1377,14 +1380,15 @@ def _chart_kv_tiers(sglang: list[dict]) -> dict | None:
                               "Tokens", height=480, ts=ts)}
 
 
-def _chart_eviction(sglang: list[dict]) -> dict | None:
+def _chart_eviction(sglang: list[dict], include_backup: bool = True) -> dict | None:
+    """`include_backup=False` (no L3 backend) drops the L2→L3 backup trace."""
     if not sglang:
         return None
     ts = _col(sglang, "time_sec")
     xs = _ts_to_dates(ts)
     ev_col = _find_col(sglang, "evicted_tokens_total")
     lb_col = _find_col(sglang, "load_back_tokens_total")
-    bk_col = _find_col(sglang, "backuped_tokens_total")
+    bk_col = _find_col(sglang, "backuped_tokens_total") if include_backup else None
     if not (ev_col or lb_col or bk_col):
         return None
     def _rate(col: str) -> list[float]:
@@ -1410,7 +1414,8 @@ def _chart_eviction(sglang: list[dict]) -> dict | None:
                        "line": {"color": "#3b82f6", "width": 1.6, "dash": "dot"},
                        "hovertemplate": "<b>%{y:.0f}</b> tok/s backup<extra></extra>"})
     return {"data": traces,
-            "layout": _layout("KV Cache Eviction / L2→L1 Load-back / Backup Rates",
+            "layout": _layout("KV Cache Eviction / L2→L1 Load-back"
+                              + (" / Backup Rates" if include_backup else " Rates"),
                               "Tokens / sec", ts=ts)}
 
 
@@ -2899,8 +2904,63 @@ def _setup_section(setup: dict) -> str:
 </details>"""
 
 
-def _stack_overview_section() -> str:
-    return """
+_SGLANG_TUNING = (
+    "<li><b>HBM KV pool:</b> if HBM headroom exists, A/B test higher <code>--mem-fraction-static</code> values such as 0.85, then 0.88/0.90 only if SGLang logs show safe available GPU memory.</li>",
+    "<li><b>FP8 KV:</b> keep or enable <code>--kv-cache-dtype fp8_e5m2</code> to reduce KV bytes/token and L3 spill pressure.</li>",
+    "<li><b>Chunked prefill:</b> keep or enable <code>--chunked-prefill-size 4096</code>; A/B 2048/4096/8192 for TTFT vs throughput.</li>",
+    "<li><b>L2 DRAM:</b> when DRAM BW is low, test increasing <code>--hicache-size</code> before assuming SSD hardware is the bottleneck.</li>",
+)
+_VLLM_TUNING = (
+    "<li><b>HBM KV pool:</b> if HBM headroom exists, A/B test higher <code>--gpu-memory-utilization</code> values such as 0.92, then 0.95 only if vLLM logs show safe available GPU memory.</li>",
+    "<li><b>FP8 KV:</b> keep or enable <code>--kv-cache-dtype fp8</code> to reduce KV bytes/token and L2 offload traffic.</li>",
+    "<li><b>Chunked prefill:</b> on by default in vLLM V1; A/B <code>--max-num-batched-tokens</code> 2048/4096/8192 for TTFT vs throughput.</li>",
+    "<li><b>L2 DRAM:</b> when DRAM BW is low and prefixes are evicted before reuse, test increasing <code>--kv-offloading-size</code>.</li>",
+)
+_L3_TUNING = ("<li><b>L3 local storage:</b> use an explicit <code>--file-storage-path</code> on the "
+              "NVMe mount and direct/page_first_direct for cleaner L3 correlation.</li>")
+_CORR_L3_ROWS = (
+    ("Eviction/backup pressure explains L3 writes and cache churn; prefetch plus L2→L1 load_back "
+     "restore pressure matters when it aligns with latency spikes. load_back remains a diagnostic "
+     "upper bound, not physical SSD bytes.",
+     "Eviction (L1→L2) and L2→L1 load-back explain cache churn between HBM and host DRAM; "
+     "load-back pressure matters when it aligns with latency spikes."),
+    ('>DRAM/L3</td>', '>DRAM</td>'),
+    ("Low DRAM BW indicates L2 headroom. L3 advisory QD/busy-time is busy-time/pressure and must be "
+     "correlated with latency, bandwidth, and exact Q→C evidence before calling L3 saturation.",
+     "Low DRAM BW indicates L2 headroom."),
+    ("GPU/HBM/DRAM/L3\n    utilization", "GPU/HBM/DRAM\n    utilization"),
+)
+
+
+def _tune_corr_sections(html: str, vllm: bool, has_l3: bool) -> str:
+    """The cross-layer / launch-tuning cards for the engine that ran and the
+    tiers it has: vLLM flags on a vLLM run, and no L3 rows without an L3."""
+    if vllm:
+        for old, new in zip(_SGLANG_TUNING, _VLLM_TUNING):
+            html = html.replace(old, new)
+        html = html.replace("Setup-aware SGLang launch tuning", "Setup-aware vLLM launch tuning")
+    if not has_l3:
+        html = html.replace(_L3_TUNING, "").replace(" and L3 spill pressure", "")
+        for old, new in _CORR_L3_ROWS:
+            html = html.replace(old, new)
+    return html
+
+
+_STACK_L3_BOX = ('<div class="l3"><b>A3/A2/A1 · L3 (local storage)</b><span>OS block layer, '
+                 'NVMe driver, NAND, blktrace/biosnoop</span></div>')
+
+
+def _stack_overview_section(include_l3: bool = True) -> str:
+    """`include_l3=False`: no L3 backend, so the L3 box is left out of the stack."""
+    html = _STACK_OVERVIEW_HTML
+    if not include_l3:
+        html = html.replace(_STACK_L3_BOX, "").replace(
+            '<div class="stack-row trio">',
+            '<div class="stack-row trio" style="grid-template-columns:1fr 1fr">')
+    return html
+
+
+_STACK_OVERVIEW_HTML = """
 <section class="card" style="border-left:4px solid #0f766e">
   <h2>🍰 AI Workload Stack — Layered Memory-Tier View</h2>
   <div class="stack-cake">
@@ -3185,6 +3245,10 @@ def build_report(raw_dir: Path, out_html: Path,
         "HiCache size", "Mem fraction static",
     }
     defaulted = []
+    # The reference profile is an SGLang launch; on a vLLM run every field it
+    # would fill (port 30000, HiCache file backend, ...) is wrong.
+    if "vllm" in str(setup.get("Runtime") or (sglang_sum or {}).get("server_type") or "").lower():
+        sglang_default_setup = {}
     for k, v in sglang_default_setup.items():
         if _model_observed and k in _model_specific:
             continue
@@ -3748,7 +3812,7 @@ VM activity = rate(node_vmstat_pgfault), rate(node_vmstat_pgmajfault), rate(node
 
     sections_html = []
     sections_html.append(_setup_section(setup))
-    sections_html.append(_stack_overview_section())
+    sections_html.append(_stack_overview_section(include_l3=_has_l3_iactive))
     sections_html.append(_layer_header("layer-a5", "A5 · Application Layer", "Benchmark workload, request mix, prompt/output token distributions, TTFT/TPOT and tail latency.", "#24577f"))
     if bench:
         sections_html.append(_section(
@@ -3828,11 +3892,16 @@ VM activity = rate(node_vmstat_pgfault), rate(node_vmstat_pgmajfault), rate(node
                                    "SGLang Prometheus scrape — hover any point for values",
                                    formula_token_cache))
     sections_html.append(_section("KV Cache Tier Occupancy",
-                                   "ch_kv_tiers", _chart_kv_tiers(sglang_ts),
-                                   "L1=Device(HBM), L2=Host(DRAM), L3 (local storage) — stacked",
+                                   "ch_kv_tiers",
+                                   _chart_kv_tiers(sglang_ts, include_l3=_has_l3_iactive),
+                                   "L1=Device(HBM), L2=Host(DRAM)"
+                                   + (", L3 (local storage)" if _has_l3_iactive else "")
+                                   + " — stacked",
                                    formula_kv_tiers))
-    sections_html.append(_section("KV Cache Eviction / L2→L1 Load-back / Backup Rates",
-                                   "ch_evict", _chart_eviction(sglang_ts),
+    sections_html.append(_section("KV Cache Eviction / L2→L1 Load-back"
+                                   + (" / Backup Rates" if _has_l3_iactive else " Rates"),
+                                   "ch_evict",
+                                   _chart_eviction(sglang_ts, include_backup=_has_l3_iactive),
                                    "SGLang hierarchical-cache movement counters",
                                    formula_kv_tiers))
 
@@ -4093,14 +4162,16 @@ VM activity = rate(node_vmstat_pgfault), rate(node_vmstat_pgmajfault), rate(node
     _lba_section_title = ("L3 SSD I/O Distribution Across LBA Space"
                           if (_l3_res is not None and getattr(_l3_res, "backend_class", "") == "local_ssd")
                           else "SSD I/O Distribution Across LBA Space")
-    sections_html.append(_section(_lba_section_title,
-                                   "ch_hot",
-                                   _chart_hot_regions(hot_regions,
-                                                       lba_dist=lba_dist,
-                                                       ssd_capacity_gb=_ssd_cap_gb,
-                                                       ssd_used_gb=_ssd_used_gb,
-                                                       fs_partition_start_gb=_fs_part_start_gb),
-                                   _ssd_chart_caption))
+    _lba_chart = _chart_hot_regions(hot_regions,
+                                    lba_dist=lba_dist,
+                                    ssd_capacity_gb=_ssd_cap_gb,
+                                    ssd_used_gb=_ssd_used_gb,
+                                    fs_partition_start_gb=_fs_part_start_gb)
+    # Without an L3 tier an empty LBA chart is only a placeholder about a disk
+    # that holds no KV; with blktrace data it is still host telemetry.
+    if _lba_chart is not None or _has_l3_iactive:
+        sections_html.append(_section(_lba_section_title, "ch_hot", _lba_chart,
+                                       _ssd_chart_caption))
 
     sections_html.append(_layer_header("layer-cross", "Cross-layer Diagnosis", "Use these charts together to connect A5 request symptoms back to A4 runtime behavior and A1–A3 memory/storage tiers.", "#0f172a"))
 
@@ -4108,7 +4179,7 @@ VM activity = rate(node_vmstat_pgfault), rate(node_vmstat_pgmajfault), rate(node
     # Cross-layer correlation and setup-aware launch guidance.
     _corr_sections = []
     try:
-        _corr_sections.append("""
+        _corr_html = ("""
 <section class="card">
   <h2>🔗 Cross-layer correlation — why utilization can be low while latency is high</h2>
   <p>
@@ -4137,6 +4208,10 @@ VM activity = rate(node_vmstat_pgfault), rate(node_vmstat_pgmajfault), rate(node
   </ul>
 </section>
 """)
+        _corr_sections.append(_tune_corr_sections(
+            _corr_html,
+            vllm="vllm" in str(setup.get("Runtime") or (sglang_sum or {}).get("server_type") or "").lower(),
+            has_l3=_has_l3_iactive))
     except Exception:
         _corr_sections = []
 

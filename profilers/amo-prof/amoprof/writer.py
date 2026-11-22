@@ -44,7 +44,8 @@ def write_sglang_files(samples: list[dict],
                        prometheus_source: str = "",
                        elapsed_s: float = 0.0,
                        model_name: str = "unknown",
-                       t0: float = 0.0) -> tuple[Path, Path]:
+                       t0: float = 0.0,
+                       server_type: str = "sglang") -> tuple[Path, Path]:
     """
     Write `sglang_timeseries.csv` and `sglang_summary.json` from a list of
     Prometheus scrape snapshots.
@@ -59,6 +60,7 @@ def write_sglang_files(samples: list[dict],
         prometheus_source: URL string for sglang_summary.json
         elapsed_s: total collection duration
         model_name: model name to embed in summary
+        server_type: inference backend the samples came from ("sglang"/"vllm")
         t0: shared time origin (epoch seconds) used by ALL collectors.
             When provided (> 0), time_sec column is computed as
             sample.ts - t0 so SGLang timestamps align with gpu/nvme/vmstat
@@ -115,9 +117,16 @@ def write_sglang_files(samples: list[dict],
 
     # Build summary
     summary = _derive_sglang_summary(samples, sorted_keys, prometheus_source,
-                                     elapsed_s, model_name)
+                                     elapsed_s, model_name, server_type=server_type)
     with open(js_path, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2, default=str)
+
+    # Reports of a vLLM run name these files with a vllm_ prefix
+    # (report/engine_labels.py), so that name must exist too.
+    if server_type == "vllm":
+        import shutil
+        for p in (ts_path, js_path):
+            shutil.copyfile(p, raw_dir / ("vllm_" + p.name[len("sglang_"):]))
 
     return ts_path, js_path
 
@@ -202,7 +211,8 @@ def _derive_sglang_summary(samples: list[dict],
                             cols: list[str],
                             prometheus_source: str,
                             elapsed_s: float,
-                            model_name: str) -> dict:
+                            model_name: str,
+                            server_type: str = "sglang") -> dict:
     """Replicates amoprof's sglang_summary derivation from the timeseries."""
     # Find canonical columns (may have label suffixes like [mode="decode"])
     ttft_sum = _find_col(cols, "time_to_first_token_seconds_sum")
@@ -293,7 +303,14 @@ def _derive_sglang_summary(samples: list[dict],
     cache_prefill_token_weighted = _pct(d_rt_cache, d_rt_cache + d_rt_compute)
     cached_tok = _find_col(cols, "cached_tokens_total")
     prompt_tok = _find_col(cols, "prompt_tokens_total")
-    d_cached = _delta_col(cached_tok)
+    # vLLM's translated scrape exports cached tokens only as per-tier series
+    # (cached_tokens_total[source=device|host]); they are distinct hits and are
+    # summed, as the report's _delta_sum_metric does.
+    cached_tier_cols = [c for c in cols if "cached_tokens_total[" in c and "bucket" not in c]
+    if server_type == "vllm" and cached_tier_cols:
+        d_cached = sum(_delta(samples, c) for c in cached_tier_cols)
+    else:
+        d_cached = _delta_col(cached_tok)
     d_prompt = _delta_col(prompt_tok)
     cache_token_weighted = _pct(d_cached, d_prompt)
     cache_cached_prompt = cache_token_weighted
@@ -327,6 +344,7 @@ def _derive_sglang_summary(samples: list[dict],
 
     return {
         "model_name":                   model_name,
+        "server_type":                  server_type,
         "server_ttft_ms":               round(ttft_ms, 2),
         "server_itl_ms":                round(tpot_ms, 2),
         "server_e2e_ms":                round(e2e_ms,  2),
@@ -809,7 +827,8 @@ def write_amoprof_files(raw_dir: Path,
                         sglang_samples: list[dict] | None = None,
                         sglang_source: str = "",
                         sglang_elapsed_s: float = 0.0,
-                        sglang_model: str = "unknown") -> dict[str, Path]:
+                        sglang_model: str = "unknown",
+                        sglang_server_type: str = "sglang") -> dict[str, Path]:
     """
     Convenience driver — writes all amoprof-compatible files from a raw/ dir.
 
@@ -822,7 +841,8 @@ def write_amoprof_files(raw_dir: Path,
                                     prometheus_source=sglang_source,
                                     elapsed_s=sglang_elapsed_s,
                                     model_name=sglang_model,
-                                    t0=t0)
+                                    t0=t0,
+                                    server_type=sglang_server_type)
         out["sglang_timeseries.csv"] = ts
         out["sglang_summary.json"] = js
 

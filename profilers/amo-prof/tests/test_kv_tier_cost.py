@@ -120,6 +120,10 @@ def test_validator_catches_a_formula_that_does_not_multiply_out():
 
 # ---- end to end through extract_metrics --------------------------------------
 
+# A backing tier is costed when the setup declares one, as real setup files do.
+DECLARED_L35 = {"L3 storage type": "AI Memory Node (Mooncake)"}
+
+
 def _raw(tmp_path, backend, **setup_extra):
     from test_l35_report_consistency import _mk
     raw = _mk(tmp_path / backend, backend=backend)
@@ -141,7 +145,7 @@ def _metrics(raw):
 
 
 def test_mooncake_run_costs_l1_l2_and_omits_l35_without_a_link_figure(tmp_path):
-    m = _metrics(_raw(tmp_path, "mooncake"))
+    m = _metrics(_raw(tmp_path, "mooncake", **DECLARED_L35))
     r = m.kv_tier_cost
     by = {t["key"]: t for t in r["tiers"]}
     assert r["tp"] == 8
@@ -156,7 +160,15 @@ def test_mooncake_run_costs_l1_l2_and_omits_l35_without_a_link_figure(tmp_path):
 
 
 def test_l35_link_from_setup_is_costed_on_one_link(tmp_path):
-    m = _metrics(_raw(tmp_path, "mooncake", **{"L3.5 link GB/s": 25}))
+    m = _metrics(_raw(tmp_path, "mooncake", **DECLARED_L35, **{"L3.5 link GB/s": 25}))
     l35 = next(t for t in m.kv_tier_cost["tiers"] if t["key"] == "L3.5")
     assert l35["links"] == 1
     assert l35["per_token_ms"] == pytest.approx(m.kv_bytes_per_token / 25e9 * 1e3)
+
+
+def test_an_undeclared_backing_tier_is_not_costed(tmp_path):
+    # Without an explicit L3 / L3.5 declaration the report hides the backing
+    # tier's sections (Metrics.has_l3_tier); the cost section follows it.
+    m = _metrics(_raw(tmp_path, "mooncake"))
+    assert not m.has_l3_tier
+    assert [t["key"] for t in m.kv_tier_cost["tiers"]] == ["L1", "L2"]

@@ -269,7 +269,7 @@ def validate_html(html: str, label: str) -> Result:
     # The Inference Cache Tier line names every KV layer with its memory type
     # ("L1 (HBM: x GB) + ... + L3.5 (DRAM: a GB + CXL: b GB + ...)"), so a
     # report can be tied to its configuration from the header alone.
-    m_tier = re.search(r"Inference Cache Tier</b>:\s*([^<]+)", unesc)
+    m_tier = re.search(r"Inference Cache Tier(?: \(KV Pool\))?</b>:\s*([^<]+)", unesc)
     if m_tier and m_tier.group(1).strip().startswith("Enabled"):
         _line = m_tier.group(1)
         _layers = re.findall(r"(?:^|[·+]\s)(L(?:3\.5|1|2|3))\b", _line)
@@ -277,6 +277,43 @@ def validate_html(html: str, label: str) -> Result:
         r.check(bool(_layers) and "L1" in _layers and len(_typed) == len(_layers),
                 "LAYOUT Inference Cache Tier names each layer's memory type",
                 _line.strip()[:160])
+
+        # The line's L1 KV pool and the L1 HBM tile describe one device: the
+        # pool is part of HBM used, and the tile's breakdown (weights + KV
+        # pool + activations/runtime) carries the same pool and adds up to
+        # the tile's total.  The line once read "L1 (HBM: 112 GB)" over a tile
+        # of 271 GB / 344 GB with nothing saying the first was part of the
+        # second.  Older line forms ("L1 (HBM: D GB, KV pool P GB)" and
+        # "... total usage U of D GB [...], KV pool P GB)") are still read.
+        _hbm_tile = next(((v, n) for l, v, n in tiles
+                          if l.strip().lower().startswith("l1 hbm used")), ("", ""))
+        m_t = re.match(r"\s*([\d,.]+)\s*GB\s*/\s*([\d,.]+)\s*GB", _hbm_tile[0])
+        m_old = re.search(r"L1 \(HBM[^)]*?, KV pool ([\d,.]+) GB\)", _line)
+        m_new = re.search(r"L1 \(HBM: ([\d,.]+) GB\)", _line)
+        _pool = float((m_old or m_new).group(1).replace(",", "")) if (m_old or m_new) else None
+        m_split = re.search(r"Total usage ([\d,.]+) GB = (.*?KV pool ([\d,.]+) GB.*?"
+                            r"activations / runtime ([\d,.]+) GB)", _hbm_tile[1])
+        if m_t:
+            used = float(m_t.group(1).replace(",", ""))
+            if _pool is not None:
+                r.check(_pool <= used * 1.02,
+                        "TILES L1 KV pool in the cache tier fits inside L1 HBM used",
+                        f"KV pool {_pool:g} GB vs HBM used {used:g} GB")
+            if m_split:
+                _tot = float(m_split.group(1).replace(",", ""))
+                _parts = [float(x.replace(",", ""))
+                          for x in re.findall(r"([\d,]+\.\d+) GB", m_split.group(2))]
+                r.check(abs(_tot - used) <= max(0.1, 0.001 * used),
+                        "TILES L1 HBM tile's total usage equals its value",
+                        f"{_tot:g} vs {used:g} GB")
+                r.check(abs(sum(_parts) - _tot) <= max(0.15, 0.002 * _tot),
+                        "TILES L1 HBM tile's usage parts add up to its total",
+                        f"{' + '.join(f'{p:g}' for p in _parts)} = {sum(_parts):.1f} vs {_tot:g} GB")
+                if _pool is not None:
+                    _kvp = float(m_split.group(3).replace(",", ""))
+                    r.check(abs(_kvp - _pool) <= max(1.0, 0.01 * _pool),
+                            "TILES cache-tier L1 KV pool equals the HBM tile's KV pool",
+                            f"tier {_pool:g} GB vs tile {_kvp:g} GB")
 
     # HBM composition is a partition of the device: its bands must add up to
     # the capacity in the chart header.  KV in use was once counted twice,

@@ -355,6 +355,51 @@ def _l3_tier_replacements(l3_backend_class: str = "") -> dict:
     return replacements
 
 
+# End Report sections about the KV backing tier (L3 local SSD / L3.5 store),
+# by the HTML comment that opens each one in build_html().  Host block-device
+# sections (NVMe I/O workload, block-layer profile, queue depth) are not here:
+# they describe the --ssd-device disk whether or not it holds KV.
+_L3_ONLY_SECTIONS = (
+    "§G CROSS-LAYER KPIs",
+    "CROSS-LAYER KPIs (§G)",
+    "A1 · Hardware — SSD Requirement Summary",
+    "A1 · Hardware — Endurance Projection",
+    "A2 · I/O drivers — KVSSD I/O",
+    "KV$ L3 (local storage): Per-Stream & Temporal Analysis",
+    "KV$ L3 (local storage): Hot/Cold LBA Region Analysis",
+    "L3 TIER COST CARD",
+    "L3 TIER COST SENTENCE",
+)
+
+_TAG_RE = re.compile(r"<(/?)(div|details|span)\b[^>]*>", re.I)
+
+
+def _drop_marked_sections(html_text: str, markers) -> str:
+    """Remove each section opened by `<!-- <marker>... -->`: the comment and
+    the element that follows it, through its matching close tag."""
+    for marker in markers:
+        while True:
+            start = html_text.find("<!-- " + marker)
+            if start < 0:
+                break
+            comment_end = html_text.find("-->", start)
+            if comment_end < 0:
+                break
+            pos, depth, end = comment_end + 3, 0, -1
+            for m in _TAG_RE.finditer(html_text, pos):
+                # Only whitespace may sit between the marker and its element.
+                if depth == 0 and html_text[pos:m.start()].strip():
+                    break
+                depth += -1 if m.group(1) else 1
+                if depth == 0:
+                    end = m.end()
+                    break
+            # A marker with no element of its own (an empty section) is
+            # removed alone.
+            html_text = html_text[:start] + html_text[end if end > 0 else comment_end + 3:]
+    return html_text
+
+
 def _amoprof_storage_label_cleanup(html_text: str, l3_backend_class: str = "") -> str:
     """Normalize visible L3/L3.5 labels consistently.
 
@@ -2510,24 +2555,36 @@ def collect_from_prometheus_api(
             _spec2.loader.exec_module(_sm)
             VLLM_TO_CANONICAL = _sm.VLLM_TO_CANONICAL
             VLLM_HISTOGRAM_BASES = _sm.VLLM_HISTOGRAM_BASES
+        try:
+            from amoprof.server_metrics import VLLM_PREFERRED_NAMES
+        except Exception:
+            VLLM_PREFERRED_NAMES = {}
 
         print("  Fetching vLLM metrics...", end=" ", flush=True)
         hist_bases = set(VLLM_HISTOGRAM_BASES)
         for vllm_name, canon in VLLM_TO_CANONICAL.items():
+            # Newer vLLM name first, then the name the map is keyed on.
+            names = [n for n in (VLLM_PREFERRED_NAMES.get(vllm_name), vllm_name) if n]
             if vllm_name in hist_bases:
                 # Histogram → fetch _sum/_count counter pair, store under canonical
-                for suffix in ("_sum", "_count"):
-                    full = f"{vllm_name}{suffix}"
-                    if _has(full):
-                        df = _qr(full)
-                        if not df.empty:
-                            sg_dfs[f"{canon}{suffix}"] = df
+                for name in names:
+                    if not _has(f"{name}_count"):
+                        continue
+                    for suffix in ("_sum", "_count"):
+                        full = f"{name}{suffix}"
+                        if _has(full):
+                            df = _qr(full)
+                            if not df.empty:
+                                sg_dfs[f"{canon}{suffix}"] = df
+                    break
             else:
                 # Gauge / counter → fetch directly, store under canonical name.
-                if _has(vllm_name):
-                    df = _qr(vllm_name)
-                    if not df.empty:
-                        sg_dfs[canon] = df
+                for name in names:
+                    if _has(name):
+                        df = _qr(name)
+                        if not df.empty:
+                            sg_dfs[canon] = df
+                        break
         print(f"OK ({len(sg_dfs)} series; vLLM→canonical)")
     else:
         print("  Fetching SGLang metrics...", end=" ", flush=True)
@@ -7822,6 +7879,13 @@ class Metrics:
                                        # from setup["L3 storage type"].
     l3_backend_class: str = "unknown"  # local_ssd / remote_mooncake / remote_storage / host_dram_only / unknown
     l3_configured: bool = False          # True only when setup/launch explicitly configures L3 storage
+
+    @property
+    def has_l3_tier(self) -> bool:
+        """A KV backing tier (local L3 or L3.5) is configured; mirrors
+        combined.py's `has_l3`.  Sections about that tier are hidden without it."""
+        return bool(self.l3_configured) and str(self.l3_backend_class).lower() in (
+            "local_ssd", "remote_mooncake", "remote_storage")
     l3_backend_display: str = "Unknown L3 backend"
     l3_backend_evidence: str = ""
     l3_has_local_block_mapping: bool = False
@@ -8292,7 +8356,12 @@ def _resolve_kv_tier_cost(m, data, *, sg_ts_df, l1_cap, l2_cap, l2_used, l3_resi
 
     cls = str(getattr(m, "l3_backend_class", "") or "").lower()
     l35_avail = bool(getattr(m, "kv_l35_available", False))
-    if cls in ("remote_mooncake", "remote_storage") or l35_avail:
+    # A backing tier is costed only when the report has one (Metrics.has_l3_tier),
+    # so this section and the hidden L3 / L3.5 sections cannot disagree.
+    _has_backing = bool(getattr(m, "has_l3_tier", True))
+    if not _has_backing:
+        pass
+    elif cls in ("remote_mooncake", "remote_storage"):
         bw = _setup_float(setup, _KV_L35_BW_KEYS)
         cap_gb = float(getattr(m, "kv_l35_capacity_gb", 0) or 0)
         tiers.append({"key": "L3.5",
@@ -8306,7 +8375,7 @@ def _resolve_kv_tier_cost(m, data, *, sg_ts_df, l1_cap, l2_cap, l2_used, l3_resi
                       "capacity_tokens": cap_gb * 1e9 / kvb if kvb else 0.0,
                       "reason": "" if bw else
                       "network link bandwidth not given — add “L3.5 link GB/s” to the setup file"})
-    elif bool(getattr(m, "l3_configured", False)) and cls != "host_dram_only":
+    else:                                   # local_ssd
         bw = _setup_float(setup, _KV_L3_BW_KEYS)
         cap_gb = float(getattr(m, "kv_l3_capacity_gb", 0) or 0)
         tiers.append({"key": "L3", "name": "L3 SSD", "path": "local SSD → host DRAM",
@@ -8571,6 +8640,10 @@ def extract_metrics(data: dict) -> Metrics:
 
     def _apply_setup_defaults(details: dict) -> list:
         defaulted = []
+        # The reference profile is an SGLang launch; on a vLLM run every field
+        # it would fill (port 30000, HiCache file backend, ...) is wrong.
+        if "vllm" in str(details.get("Runtime") or getattr(m, "setup_runtime", "") or "").lower():
+            return defaulted
         # When a real model was observed (e.g. from Prometheus labels) and it is
         # NOT the DeepSeek reference model, suppress the model-specific fields of
         # the fabricated profile. Filling DeepSeek's launch command / parsers /
@@ -8764,6 +8837,10 @@ def extract_metrics(data: dict) -> Metrics:
             m.kvb_block_size_source = "assumed (page size not stated by any source)"
     else:
         m.kvb_block_size_source = "--kv-block-size"
+    # Device name from raw/gpu_config.json (nvidia-smi / amd-smi inventory).
+    _gcfg = data.get("gpu_config") if isinstance(data.get("gpu_config"), dict) else {}
+    if _gcfg.get("gpu_name"):
+        m.setup_gpu = str(_gcfg["gpu_name"])
 
     # Shared backend resolver: SGLang HiCache movement counters are logical.
     # Resolve destination before deciding whether backuped/prefetched
@@ -19064,7 +19141,7 @@ def build_html(m: Metrics, bottlenecks: list[dict], recs: list[dict],
          "memory.total = 40960 MiB = 42.9 GB (A100 40GB). "
          "Quantisation (AWQ 4-bit) halves weight footprint, freeing ~8.75 GB/GPU for KV cache."),
         ("DRAM Used (GB)", "GB", "dram_timeseries.csv · /proc/meminfo",
-         "(MemTotal − MemFree − Buffers − Cached) [kB = 1024 B] × 1024 / 1e9",
+         "(MemTotal − MemFree − Buffers − (Cached − Shmem)) [kB = 1024 B] × 1024 / 1e9",
          "Holds: hicache L2 KV pool + model loader buffers + OS page cache."),
         ("GPU Util Mean %", "%", "gpu_timeseries.csv · nvidia-smi utilization.gpu · 1 Hz",
          "mean( gpu_util[i,t]  ∀ GPU i,  ∀ t ∈ run )",
@@ -19403,7 +19480,9 @@ def build_html(m: Metrics, bottlenecks: list[dict], recs: list[dict],
             _kpi("L3 Onboard", f"{m.kvb_onboard_tokens_rate/max(m.kvb_block_size_tokens,1):.4f}", "blk/s", "#eff6ff", "#1d4ed8",
                  f"prefetch={m.kvb_prefetched_tokens_total:,} load_back={m.kvb_loadback_tokens_total:,}"),
         ])
-    else:
+    elif m.has_l3_tier:
+        # A configured backing tier that saw no movement says so; with no
+        # backing tier at all the tile would describe a tier that is not there.
         kvb_base_cards.append(_kpi("L3 (local storage)", "none", "", "#f8fafc", "#475569",
              f"load_back-only {getattr(m, 'kvb_l3_ambiguous_loadback_tokens', 0):,} tok not counted as L3"))
     kvb_base_cards.append(_kpi("Block Lifetime", f"{m.kvb_lifetime_mean_s:.0f}", "s", "#faf5ff", "#6d28d9",
@@ -25409,6 +25488,9 @@ def main():
             except Exception:
                 pass
             html = _amoprof_storage_label_cleanup(html, getattr(m, "l3_backend_class", ""))
+            if not m.has_l3_tier:
+                html = _drop_marked_sections(html, _L3_ONLY_SECTIONS)
+            # Redaction last, so it sees the final HTML.
             html = _scrub_html(html, getattr(m, "_amoprof_raw_dir", "") or None)
             html_path.write_text(html, encoding="utf-8")
             generated.append(html_path)

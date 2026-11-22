@@ -658,7 +658,7 @@ def main() -> int:
                       capture_output=True, text=True, cwd=str(_ROOT))
         _check("a bare run scans the package and passes", _r3.returncode, 0)
         _check("reporting a non-zero file count",
-               "0 file(s) scanned" in _r3.stdout, False)
+               "(0 file(s) scanned" in _r3.stdout, False)
         _check("and running both scans, not just the first",
                "shadowed-import" in _r3.stdout, True)
     finally:
