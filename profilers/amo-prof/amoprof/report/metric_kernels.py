@@ -549,6 +549,17 @@ _KV_ARCH_DB: "dict[str, tuple]" = {
     "gemma-2-27b": (46, 4, 256, "GQA"),
     "gemma-2-9b": (42, 4, 256, "GQA"),
     "gemma-2-2b": (26, 4, 256, "GQA"),
+    # Qwen2.5 (and its -Instruct / -Coder builds): no size hint fits the
+    # small ones -- "0.5b" matched nothing, and the report fell back to a
+    # nominal 335 KB/token for a model whose KV is 12 KB/token, printing a
+    # 33 GB KV pool as 909 GB.  head_dim = hidden_size / num_attention_heads.
+    "qwen2.5-0.5b": (24, 2, 64, "GQA"),
+    "qwen2.5-1.5b": (28, 2, 128, "GQA"),
+    "qwen2.5-3b": (36, 2, 128, "GQA"),
+    "qwen2.5-7b": (28, 4, 128, "GQA"),
+    "qwen2.5-14b": (48, 8, 128, "GQA"),
+    "qwen2.5-32b": (64, 8, 128, "GQA"),
+    "qwen2.5-72b": (80, 8, 128, "GQA"),
 }
 
 # Size hints are matched on a *token boundary*, not as a bare substring.

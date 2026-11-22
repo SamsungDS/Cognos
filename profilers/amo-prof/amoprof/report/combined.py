@@ -7458,8 +7458,19 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                                                    "sglang_max_total_num_tokens"], 0), 0)
                      or _setup_gb("max_total_num_tokens"))
         _bpt = _safe_float(kv_bytes_tok_kb, 0) * 1024.0
-        _layers.append(f"L1 (HBM: {_gb(_k_gb_from_bytes(_pool_tok * _bpt))})"
-                       if _pool_tok > 0 and _bpt > 0 else "L1 (HBM)")
+        # A nominal KV size (model not recognised, no config) turns a token
+        # count into GB by a guess: Qwen2.5-0.5B's 33 GB pool printed as
+        # 909 GB.  The pools are then given in tokens, which are measured.
+        _kv_guess = str(_kv_resolution.get("source", "")).startswith("UNRESOLVED")
+
+        def _tok(n: float) -> str:
+            return f"{n / 1e6:,.2f}M tokens" if n >= 1e6 else f"{n:,.0f} tokens"
+        if _pool_tok > 0 and _bpt > 0 and not _kv_guess:
+            _layers.append(f"L1 (HBM: {_gb(_k_gb_from_bytes(_pool_tok * _bpt))})")
+        elif _pool_tok > 0:
+            _layers.append(f"L1 (HBM: {_tok(_pool_tok)})")
+        else:
+            _layers.append("L1 (HBM)")
 
         # L2: the HiCache host allocation — hicache_host_total_tokens x KV
         # bytes.  l2_dram_capacity_gb falls back to the whole host's DRAM when
@@ -7470,7 +7481,15 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         if _l2_gb > 0 or _gauge_max("hicache_host_used_tokens") > 0 or _safe_float(
                 _pick(sglang, ["hicache_host_used_tokens",
                                "sglang_hicache_host_used_tokens"], 0), 0) > 0:
-            _layers.append(f"L2 (DRAM: {_gb(_l2_gb)})" if _l2_gb > 0 else "L2 (DRAM)")
+            if _kv_guess:
+                _layers.append(f"L2 (DRAM: {_tok(_l2_tok)})" if _l2_tok > 0 else "L2 (DRAM)")
+            else:
+                _layers.append(f"L2 (DRAM: {_gb(_l2_gb)})" if _l2_gb > 0 else "L2 (DRAM)")
+        if _kv_guess and (_pool_tok > 0 or _l2_tok > 0):
+            _kv_tier_note = (" [KV pools in tokens: KV bytes/token is not known for this model "
+                             "— pass --model-path for GB]")
+        else:
+            _kv_tier_note = ""
 
         # L3: local NVMe SSD on the GPU node.
         if not _remote and _be_cls != "none" and ((l3_fs_total_gb or 0) > 0 or str(_pick(setup, [
@@ -7518,7 +7537,7 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                 _l35 += (f" [setup DRAM + CXL {_gb(_split)} ≠ measured memory "
                          f"{_gb(_mem_gb)}]")
             _layers.append(_l35)
-        _cache_tier_label = "Enabled · " + " + ".join(_layers)
+        _cache_tier_label = "Enabled · " + " + ".join(_layers) + _kv_tier_note
     else:
         _cache_tier_label = (str(cache_enabled) if cache_enabled else "Disabled")
 

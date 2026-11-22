@@ -647,9 +647,76 @@ def _read_model_config(model_path: "str | Path | None") -> dict:
     return {}
 
 
+def _served_model_name(raw_dir: Path) -> str:
+    """The served model's repo id from this run's setup / server info, or ""."""
+    for fname, keys in (("setup_details.json", ("Model", "Model path", "model_path")),
+                        ("server_info.json", ("model_path", "served_model_name")),
+                        ("sglang_summary.json", ("model_name",))):
+        try:
+            d = json.loads((Path(raw_dir) / fname).read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        for k in keys:
+            v = str((d or {}).get(k) or "").strip()
+            if "/" in v and not v.startswith(("/", ".", "~")) and " " not in v:
+                return v
+    return ""
+
+
+def _model_config_from_hf_cache(raw_dir: Path) -> dict:
+    """The served model's config.json from the local HuggingFace cache, if there.
+
+    Without --model-path the report sized KV from the model name; for a model
+    the architecture table does not list, that was a nominal 335 KB/token
+    against Qwen2.5-0.5B's real 12 KB/token, and its 33 GB KV pool printed
+    as 909 GB.  The config is usually already on the GPU node, in the hub
+    cache the server loaded it from, so it is looked up there by the served
+    repo id.  Only the cache is consulted: nothing is downloaded, and a name
+    is never interpreted as a filesystem path.
+    """
+    name = _served_model_name(raw_dir)
+    if not name:
+        return {}
+    folder = "models--" + name.replace("/", "--")
+    for root in _hf_cache_roots():
+        repo_dir = root / folder
+        try:
+            if not repo_dir.is_dir():
+                continue
+        except OSError:          # e.g. /root/.cache when not running as root
+            continue
+        for snap in _hf_snapshot_dirs(repo_dir):
+            cfg = _read_model_config(snap / "config.json")
+            if cfg:
+                cfg["_amoprof_model_name"] = name
+                cfg["_amoprof_model_name_source"] = (
+                    "served model name, config found in the local HuggingFace cache")
+                log.info("Model config for %s found in the local HuggingFace cache: %s",
+                         name, snap / "config.json")
+                return cfg
+    return {}
+
+
 def _write_model_config(raw_dir: Path, args: "argparse.Namespace | None" = None) -> dict:
-    """Persist the served model's config to raw/model_config.json."""
-    cfg = _read_model_config(getattr(args, "model_path", "") if args else "")
+    """Persist the served model's config to raw/model_config.json.
+
+    From --model-path when given; otherwise, when the run has no model config
+    yet (none from --model-path or amoprof_model_config_* metrics), from the
+    local HuggingFace cache by the served model name.
+    """
+    _mp_arg = getattr(args, "model_path", "") if args else ""
+    if not _mp_arg:
+        if (Path(raw_dir) / "model_config.json").is_file():
+            return {}
+        cfg = _model_config_from_hf_cache(Path(raw_dir))
+        if cfg:
+            try:
+                (Path(raw_dir) / "model_config.json").write_text(
+                    json.dumps(cfg, indent=2, default=str), encoding="utf-8")
+            except Exception as e:
+                log.warning("failed to write model_config.json: %s", e)
+        return cfg
+    cfg = _read_model_config(_mp_arg)
     if not cfg:
         return {}
     # An explicitly supplied --model-path is a statement of intent and must
