@@ -15,7 +15,7 @@ class TestMutable(unittest.TestCase):
         self.device1 = config['device_names'][0]
         self.device2 = config['device_names'][1]
         self.utils = TestUtils(self.app_url)
-        self.utils.login(config['username'], config['password'])
+        self.utils.wait_for_app_loaded()
 
     def tearDown(self):
         self.utils.tearDown()

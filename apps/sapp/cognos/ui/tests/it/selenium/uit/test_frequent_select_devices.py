@@ -10,7 +10,7 @@ class TestSelectDevices(unittest.TestCase):
         self.app_url = config['configure_url']
         self.host_name = config['host_name']
         self.utils = TestUtils(self.app_url)
-        self.utils.login(config['username'], config['password'])
+        self.utils.wait_for_app_loaded()
 
     def tearDown(self):
         self.utils.tearDown()

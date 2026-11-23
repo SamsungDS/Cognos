@@ -25,62 +25,22 @@ class TestUtils:
         self.driver = webdriver.Chrome(options=options)
         self.driver.get(url)
 
-    def login(self, username, password):
+    def wait_for_app_loaded(self):
         try:
-            username_field = WebDriverWait(self.driver, 120).until(
-                EC.presence_of_element_located(
-                    (By.ID, "rbac-login-username")))
-            username_field.clear()
-            username_field.send_keys(username)
-
-            password_field = WebDriverWait(self.driver, 120).until(
-                EC.presence_of_element_located(
-                    (By.ID, "rbac-login-password")))
-            password_field.clear()
-            password_field.send_keys(password)
-
             WebDriverWait(self.driver, 120).until(
-                EC.element_to_be_clickable(
-                    (By.CLASS_NAME, "rbac-submit-button")))
-            # Retry the submit click to survive the first cold-load React
-            # hydration race: element_to_be_clickable returns once the button
-            # is visible+enabled, but React may not have attached its onClick
-            # handler yet, so the first click can be a silent no-op. Re-click
-            # only while the submit button is still present (i.e. we are still
-            # on the login page); once the sidebar appears, login is done.
-            login_succeeded = False
-            for attempt in range(6):
-                buttons = self.driver.find_elements(
-                    By.CLASS_NAME, "rbac-submit-button")
-                if not buttons:
-                    # Login page has navigated away; assume submit registered.
-                    break
-                buttons[0].click()
-                try:
-                    WebDriverWait(self.driver, 20).until(
-                        EC.visibility_of_element_located(
-                            (By.ID, "side-bar-id")))
-                    login_succeeded = True
-                    break
-                except Exception:
-                    self.logger.warning(
-                        f"Sidebar not visible after login click "
-                        f"(attempt {attempt + 1}); re-checking login state")
-            if not login_succeeded:
-                WebDriverWait(self.driver, 60).until(
-                    EC.visibility_of_element_located((By.ID, "side-bar-id")))
-            self.logger.info("Login Successful to SCMC")
+                EC.visibility_of_element_located((By.ID, "side-bar-id")))
+            self.logger.info("SCMC loaded")
         except Exception as e:
-            screenshot_path = "/tmp/login_failure.png"
+            screenshot_path = "/tmp/load_failure.png"
             self.driver.save_screenshot(screenshot_path)
-            page_source_path = "/tmp/login_failure.html"
+            page_source_path = "/tmp/load_failure.html"
             with open(page_source_path, "w") as f:
                 f.write(self.driver.page_source)
             self.logger.error(
-                f"Login Failed to SCMC: {str(e)}. "
+                f"SCMC failed to load: {str(e)}. "
                 f"Screenshot: {screenshot_path}, "
                 f"Page source: {page_source_path}")
-            raise AssertionError("Login Failed")
+            raise AssertionError("SCMC failed to load")
 
     def tearDown(self):
         self.driver.quit()
