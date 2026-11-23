@@ -96,7 +96,7 @@ state() {
 # can be, and without it does not find deploy/ansible/roles.
 playbook() {
     (cd "$DEPLOY" && ANSIBLE_CONFIG="$DEPLOY/ansible.cfg" ansible-playbook -i "$INVENTORY" "playbooks/$1" \
-        -e "{\"scmc_cxl_mock_enable\": $MOCK, \"cognos_install_gui_enabled\": false, \"cognos_rbac_enabled\": false}")
+        -e "{\"scmc_cxl_mock_enable\": $MOCK, \"cognos_install_gui_enabled\": false}")
 }
 
 # Retries "$@" every CHECK_INTERVAL seconds until it succeeds or CHECK_TIMEOUT seconds have passed: services take

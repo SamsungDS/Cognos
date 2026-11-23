@@ -24,19 +24,3 @@
     - management_server
   roles:
     - cognos_start
-
-- name: Ensure rbac ports are open on the management server
-  hosts: management_server
-  become: true
-  vars:
-    ports: "{{ rbac_ports }}"
-  roles:
-    - role: cognos_allow_ports
-      when: cognos_rbac_enabled
-
-- name: Start Cognos rbac services
-  hosts:
-    - management_server
-  roles:
-    - role: cognos_rbac_start
-      when: cognos_rbac_enabled

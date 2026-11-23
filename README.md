@@ -62,8 +62,7 @@ interface shows it per node.
 
 The Cognos management application, the top layer of the stack. It provides the backend of the web application, which
 talks to the Cognos services, stores state and metadata and passes Cognos events to the user interface; a subscriber
-that stores the published metrics in InfluxDB; the web user interface, served by Caddy; and an optional RBAC service
-for user accounts and roles.
+that stores the published metrics in InfluxDB; and the web user interface, served by Caddy.
 
 ## Profilers
 
@@ -81,7 +80,7 @@ standalone Python package with its own version and is not part of the Cognos pac
 | Path | Contents |
 |---|---|
 | `features/` | The Cognos components: `core`, `mgmt-fw`, `cxl`, `slat`, `ras`, `me`, `node`. |
-| `apps/sapp` | The Cognos management application: backend, user interface and RBAC service. |
+| `apps/sapp` | The Cognos management application: backend, subscriber and user interface. |
 | `profilers/amo-prof` | The AMO-Prof profiler. |
 | `cama` | CaMa (coming soon). |
 | `deploy/ansible/` | The Ansible playbooks and roles that deploy Cognos, and the deployment scripts. |

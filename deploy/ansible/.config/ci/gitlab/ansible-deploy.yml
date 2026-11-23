@@ -20,8 +20,8 @@
       esac
     - >-
       case " $SCMC_UNSUPPORTED_OS " in *" $OS_TARGET "*)
-      COGNOS_INSTALL_GUI_ENABLED=false; COGNOS_RBAC_ENABLED=false;
-      echo "SCMC (GUI/RBAC) is not available on $OS_TARGET, deploying without it";;
+      COGNOS_INSTALL_GUI_ENABLED=false;
+      echo "SCMC (GUI) is not available on $OS_TARGET, deploying without it";;
       esac
     - bash scripts/release.sh --os "$OS_TARGET" --mock
     - sed -i -e "s/hostname[0-9]\/host_ip[0-9]/$TARGET_VM.$TEST_DOMAIN/g" -e "s/<user name>/root/" hosts
@@ -35,8 +35,7 @@
       --private-key ~/.ssh/svk-ci-deploy
       -e application_server_type=CMMH
       -e "{\"scmc_cxl_mock_enable\": true,
-      \"cognos_install_gui_enabled\": $COGNOS_INSTALL_GUI_ENABLED,
-      \"cognos_rbac_enabled\": $COGNOS_RBAC_ENABLED}"
+      \"cognos_install_gui_enabled\": $COGNOS_INSTALL_GUI_ENABLED}"
       --vault-password-file "$CI_PROJECT_DIR/.vault_pass"
     - ssh -i ~/.ssh/svk-ci-deploy -o StrictHostKeyChecking=no root@$TARGET_VM.$TEST_DOMAIN
         "rpm -q cognos-cxl-mock 2>/dev/null || dpkg-query -W cognos-cxl-mock"
@@ -49,8 +48,7 @@
     DOCKERFILE_NAME: ubuntu22
     IMAGE_TAG: $CI_REGISTRY_IMAGE:${DOCKERFILE_NAME}-$DOCKER_BRANCH_NAME
     COGNOS_INSTALL_GUI_ENABLED: "true"
-    COGNOS_RBAC_ENABLED: "true"
-    # Space-separated OS targets without an SCMC build/RBAC license
+    # Space-separated OS targets without an SCMC build
     SCMC_UNSUPPORTED_OS: ubuntu24
   rules:
     - if: $CI_PIPELINE_SOURCE == "parent_pipeline"

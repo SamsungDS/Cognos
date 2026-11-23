@@ -487,7 +487,6 @@ test sapp:
     paths:
       - apps/sapp/scripts/test-reports/
       - apps/sapp/cognos/ui/coverage/
-      - apps/sapp/cognos/rbac/core/bin/rbac-client-repo/coverage/
     reports:
       junit:
         - apps/sapp/scripts/test-reports/ut/junit.xml
@@ -508,7 +507,7 @@ scan sapp:
     - >-
       sonar-scanner -Dsonar.branch.name="$SONAR_BRANCH"
       -Dsonar.python.coverage.reportPaths=scripts/test-reports/ut/coverage.xml
-      -Dsonar.javascript.lcov.reportPaths=cognos/ui/coverage/lcov.info,cognos/rbac/core/bin/rbac-client-repo/coverage/lcov.info
+      -Dsonar.javascript.lcov.reportPaths=cognos/ui/coverage/lcov.info
 
 # ---------------------------------------------------------------------------
 # 5. Dev set
