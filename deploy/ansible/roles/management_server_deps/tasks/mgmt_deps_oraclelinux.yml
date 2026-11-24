@@ -1,5 +1,5 @@
 ---
-- name: Install prerequisites for install influxdb and docker
+- name: Install prerequisites for install influxdb
   ansible.builtin.dnf:
     name:
       - ca-certificates
@@ -170,23 +170,5 @@
 
 - name: Update dnf cache
   ansible.builtin.dnf:
-    update_cache: true
-  become: true
-
-- name: Add Docker CE repo
-  ansible.builtin.command:
-    dnf config-manager --add-repo=https://download.docker.com/linux/centos/docker-ce.repo
-  changed_when: false
-  become: true
-
-- name: Install Docker packages
-  ansible.builtin.dnf:
-    name:
-      - docker-ce
-      - docker-ce-cli
-      - containerd.io
-      - docker-buildx-plugin
-      - docker-compose-plugin
-    state: present
     update_cache: true
   become: true

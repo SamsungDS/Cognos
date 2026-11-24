@@ -168,14 +168,13 @@ Your inventory file should contain hosts in the following groups:
 
 #### Passwords to set before deploying
 
-The repository does not contain working passwords. Two variables in `group_vars/all/all.yml` hold placeholder values and must be replaced before Cognos is deployed:
+The repository does not contain working passwords. One variable in `group_vars/all/all.yml` holds a placeholder value and must be replaced before Cognos is deployed:
 
 | Variable | Used for | Placeholder |
 |---|---|---|
 | `influxdb_pwd` | Password of the InfluxDB user (`influxdb_user`, default `svk`) created when InfluxDB is set up on the management server. | `CHANGE_ME_INFLUXDB_PASSWORD` |
-| `rbac_password` | Password of the RBAC super administrator (`rbac_username`, default `super_admin`). Written to the RBAC service configuration as `SUPER_ADMIN_PASSWORD`. It must be at least 8 characters. | `CHANGE_ME_RBAC_PASSWORD` |
 
-Do not put real values in `all.yml` and do not commit them. Add them to the same vault file as the Ansible user's password, `group_vars/all/passwords.yml`:
+Do not put real values in `all.yml` and do not commit them. Add it to the same vault file as the Ansible user's password, `group_vars/all/passwords.yml`:
 
 ```bash
 cd deploy/ansible
@@ -186,17 +185,16 @@ ansible-vault edit group_vars/all/passwords.yml    # use "ansible-vault create" 
 ---
 vault_ansible_password: "<your_ansible_password>"
 influxdb_pwd: "<your_influxdb_password>"
-rbac_password: "<your_rbac_password>"
 ```
 
-Ansible loads the files in `group_vars/all/` in alphabetical order, so the values in `passwords.yml` override the placeholders in `all.yml`.
+Ansible loads the files in `group_vars/all/` in alphabetical order, so the values in `passwords.yml` override the placeholder in `all.yml`.
 
 Other ways to supply the values:
 
 - Pass an encrypted variables file with the same content: `ansible-playbook ... -e @secrets.yml --ask-vault-pass`.
-- In automation, write the three variables to `group_vars/all/passwords.yml` from protected, masked CI variables before running the playbook.
+- In automation, write the two variables to `group_vars/all/passwords.yml` from protected, masked CI variables before running the playbook.
 
-The placeholders are not rejected automatically. If they are left unchanged, the InfluxDB user and the RBAC administrator are created with these placeholder passwords.
+The placeholder is not rejected automatically. If it is left unchanged, the InfluxDB user is created with the placeholder password.
 
 ### V. <a id="prepare_artifacts">Prepare the artifacts</a>
 
@@ -360,8 +358,6 @@ When Cognos is deployed with `cognos_install_gui_enabled: true` (or `deploy_fron
 
 * Use `https://` instead when `cognos_certificates_enabled: true`.
 * The port is set by `mgmt_ports_frontend['mgmt_endpoint']` in `group_vars/all/all.yml`.
-* When `cognos_rbac_enabled: true`, the GUI uses the RBAC service on the management server (frontend port `rbac_ports['frontend']`, default 6720; API port `rbac_ports['api']`, default 6721).
-* The initial RBAC super admin account is created from `rbac_username`, `rbac_email` and `rbac_password` in `group_vars/all/all.yml`. **Change these values before deployment**, as the defaults are shared in the repository.
 
 ### Firewall and SELinux Ports
 
@@ -376,7 +372,6 @@ The playbooks manage the host firewall and SELinux port mapping for Cognos servi
 |------|-----------|--------------------------------------|---------------|
 | management_server | Always | `mgmt_ports_backend` | 9999, 8001, 8443 |
 | management_server | `cognos_install_gui_enabled: true` | `mgmt_ports_frontend` | 5000, 4000, 4001, 5556 |
-| management_server | `cognos_install_gui_enabled: true` and `cognos_rbac_enabled: true` | `rbac_ports` | 1027, 6721, 6720 |
 | application_server | Always | `app_ports` | 9998, 5555, 5556 |
 
 ## Explanation of key variables in `group_vars/all/all.yml`
@@ -388,18 +383,15 @@ The playbooks manage the host firewall and SELinux port mapping for Cognos servi
   * The `cognos-cxl-mock` package is installed on the application servers instead of `cognos-cxl`, so it must be present in the `artifacts/SVK` directory.
   * In mock mode, the application server services are started but not enabled to start at boot.
 
+### Non-interactive installation on Ubuntu
+
+The first step on every host (`validate_os`, with the OS check) sets `DEBIAN_FRONTEND=noninteractive` in `/etc/environment` on Ubuntu and checks that a new session sees it, so that no apt prompt can stop the installation (for example the "Pending kernel upgrade" dialog of needrestart). The setting stays after the installation.
+
 ### cognos_install_gui_enabled
 
 * Set `cognos_install_gui_enabled: false` to deploy Cognos without the SCMC GUI. **This is the default.**
 * Set `cognos_install_gui_enabled: true` to deploy Cognos with the SCMC GUI.
   
-### cognos_rbac_enabled
-
-* Set `cognos_rbac_enabled: true` to deploy SCMC GUI with RBAC service enabled.
-
-    **NOTE:** This is the default setting and only takes effect when cognos_install_gui_enabled is set to true.
-* Set `cognos_rbac_enabled: false` to deploy Cognos SCMC GUI without RBAC service.
-
 ### cognos_certificates_enabled
 
 * Set `cognos_certificates_enabled: false` to deploy Cognos in HTTP-only mode. **This is the default.**
@@ -489,7 +481,6 @@ Execute this playbook to install `cognos-app` package and configure and start th
     * cognos-subscriber.service
     * cognos-app.service
     * caddy.service
-    * cognos-rbac.service
 
 **NOTE:** _It's currently tested on Ubuntu22.04, Ubuntu24.04 and OEL10. You may want to keep the influxdb token displayed during execution for later use._
 
@@ -503,7 +494,7 @@ Execute this playbook to stop the frontend related services on management server
 
 ### playbooks/remove_frontend_cognos.yml
 
-Execute this playbook to automatically stop the `cognos-subscriber.service`,`cognos-app.service`,`caddy.service`,`cognos-rbac.service` and remove `cognos-app` package on management server.
+Execute this playbook to automatically stop the `cognos-subscriber.service`,`cognos-app.service`,`caddy.service` and remove `cognos-app` package on management server.
 
 ### playbooks/collect_logs_cognos.yml
 
@@ -514,7 +505,7 @@ Run this playbook to automatically gather logs from application and management s
 * All files in the /var/log/svk directory
 * dmesg output
 * /var/log/messages* (kernel and system journal messages)
-* journalctl -u cognos-<node/controller/restserver/app/rbac>.service/caddy.service/cmmh_driver.service -b, if the service exists
+* journalctl -u cognos-<node/controller/restserver/app>.service/caddy.service/cmmh_driver.service -b, if the service exists
 * journalctl --list-boots (boot history)
 * uptime (boot details)
 * uname -a (kernel information)
@@ -594,7 +585,3 @@ The playbook is for **internal use only** and is designed to create users. The p
                mkdir -p ~/.ssh
                # Add the host key to known_hosts
                ssh-keyscan -H hostname >> ~/.ssh/known_hosts
-
-**Q3**: Failed at step **"cognos_rbac_start : Wait up to 600 seconds for rbac api port to become available"**
-
-* This is the final step in the Ansible Cognos deployment. If this step fails, the user can wait longer for the RBAC API port to become available on the management server.

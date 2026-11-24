@@ -206,7 +206,6 @@
       set -o pipefail
       journalctl -u cognos-subscriber.service -b > {{ svk_logs_temp_dir }}_{{ inventory_hostname }}/journalctl_cognos-subscriber.service.txt
       journalctl -u cognos-app.service -b > {{ svk_logs_temp_dir }}_{{ inventory_hostname }}/journalctl_cognos-app.service.txt
-      journalctl -u cognos-rbac.service -b > {{ svk_logs_temp_dir }}_{{ inventory_hostname }}/journalctl_cognos-rbac.service.txt
       journalctl -u caddy.service -b > {{ svk_logs_temp_dir }}_{{ inventory_hostname }}/journalctl_caddy.service.txt
     executable: /bin/bash
   changed_when: false

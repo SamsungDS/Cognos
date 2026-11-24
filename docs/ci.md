@@ -125,7 +125,7 @@ a build does and then runs the component's own unit-test command:
 | cxl | `scripts/build.sh --build-tests --with-coverage` |
 | me | `scripts/build.sh --build-tests` |
 | node | `scripts/build.sh --run-tests`, then `--run-python-tests` |
-| sapp | `scripts/run-tests.sh --ut`, then `npm run test:coverage` for the UI and rbac |
+| sapp | `scripts/run-tests.sh --ut`, then `npm run test:coverage` for the UI |
 
 A failed test job is retried once automatically (some component tests are flaky); a real failure fails twice.
 The C/C++ tests run under Sonar's build-wrapper. The junit and coverage reports appear in the merge request. slat runs
@@ -254,7 +254,7 @@ The sync uses `RELEASE_BOT_TOKEN`: its merge requests and merge commits are made
 
 1. Records each host's state: packages, systemd units, Cognos folders, users, `ld.so.conf.d`, ufw.
 2. Deploys this pipeline's ubuntu24 packages (`fetch-packages.py --pipeline`, completed from the newest dev set) with
-   `playbooks/deploy_cognos.yml`, without the GUI and RBAC. The playbook removes any earlier Cognos first.
+   `playbooks/deploy_cognos.yml`, without the GUI. The playbook removes any earlier Cognos first.
 3. Waits 10 s, then checks, retrying each check for up to 60 s: the controller and the REST server run on the
    management server; the node, svc-mgr and cmmh driver run on the application server; and the application server
    reaches the management server's controller (port 9999) and REST API (port 8001) at the address they listen on.

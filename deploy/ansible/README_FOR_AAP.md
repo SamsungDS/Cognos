@@ -124,7 +124,6 @@ Cognos artifacts, cognos ansible playbooks and Ansible Automation Platform are r
         * The following variables can be changed according your deployment requirements.
             * `influxdb_uninstall_flag: false`: the default is `false`. Change to `true` if you want remove influxdb and its data when cleanup cognos deployment.
             * `cognos_install_gui_enabled: false`: the default is `false`. Change to `true` if you want deploy SCMC as part of deploy cognos.
-            * `cognos_rbac_enabled: true`: the default is `true`. The variable only works in condition of `cognos_install_gui_enabled: true`, `true` means deploy SCMC with RBAC service enabled. If change this value to `false`, the SCMC would be deployed without RBAC.
             * `cognos_certificates_enabled: false`: the default is `false`. `false` means cognos related APIs are work in **http** mode. `true` means cognos Rest APIs are work in both **https** and **http** mode, the SCMC works in **https** mode.
             * `cognos_cleanup_enable_log_collection: false`:  The default is `false`. `false` means to skip log collection when running the remove_cognos.yml playbook. Change to `true` means that logs are collected at the start of running the remove_cognos.yml playbook.
 

@@ -61,26 +61,6 @@ override_dh_auto_install:
 	# Copy the VERSION file
 	cp $(CURDIR)/SCMC_VERSION $(CURDIR)/$(INSTALL_PATH)
 
-	# copying RBAC files
-	mkdir -p -v $(CURDIR)/$(INSTALL_PATH)/cognos/rbac/
-	mkdir -p $(CURDIR)/$(INSTALL_PATH)/cognos/rbac/core/bin
-	mkdir -p $(CURDIR)/$(INSTALL_PATH)/cognos/rbac/core/etc
-	mkdir -p $(CURDIR)/$(INSTALL_PATH)/cognos/rbac/ssl
-	mkdir -p $(CURDIR)/$(INSTALL_PATH)/cognos/rbac/core/lib
-	cp $(CURDIR)/../cognos/rbac/rbac-docker-build-by-os.sh $(CURDIR)/$(INSTALL_PATH)/cognos/rbac/
-	cp $(CURDIR)/../cognos/rbac/ubuntu_Dockerfile $(CURDIR)/$(INSTALL_PATH)/cognos/rbac/
-	cp $(CURDIR)/../cognos/rbac/docker-config.env $(CURDIR)/$(INSTALL_PATH)/cognos/rbac/
-	cp $(CURDIR)/../cognos/rbac/docker-env-setup.sh $(CURDIR)/$(INSTALL_PATH)/cognos/rbac/
-	cp $(CURDIR)/../cognos/rbac/ecosystem.config.js $(CURDIR)/$(INSTALL_PATH)/cognos/rbac/
-	cp -r $(CURDIR)/../cognos/rbac/core/bin/rbac-client-repo $(CURDIR)/$(INSTALL_PATH)/cognos/rbac/core/bin/
-	cp -r $(CURDIR)/../cognos/rbac/core/bin/rbac-service $(CURDIR)/$(INSTALL_PATH)/cognos/rbac/core/bin/
-	cp $(CURDIR)/../cognos/rbac/core/etc/rbac.yaml $(CURDIR)/$(INSTALL_PATH)/cognos/rbac/core/etc/
-	cp $(CURDIR)/../cognos/rbac/core/etc/ports.txt $(CURDIR)/$(INSTALL_PATH)/cognos/rbac/core/etc/
-	cp $(CURDIR)/../cognos/rbac/core/etc/version.txt $(CURDIR)/$(INSTALL_PATH)/cognos/rbac/core/etc/
-	cp $(CURDIR)/../cognos/rbac/core/etc/rbac_*.json $(CURDIR)/$(INSTALL_PATH)/cognos/rbac/core/etc/
-
-
-
 	# copying Telegraf files
 	mkdir -p -v $(CURDIR)/$(INSTALL_PATH)/cognos/telegraf/
 	cp -r $(CURDIR)/../cognos/telegraf/* $(CURDIR)/$(INSTALL_PATH)/cognos/telegraf/
@@ -95,7 +75,7 @@ override_dh_install:
 
 override_dh_strip:
 	# Do not generate debug symbol packages
-	dh_strip -X rbac-module --no-ddebs
+	dh_strip --no-ddebs
 
 override_dh_shlibdeps:
 	# Set link path for shlibdeps TBD (if we are linking libs)
@@ -104,4 +84,3 @@ override_dh_installsystemd:
 	# systemd steps TBD (for service files)
 	dh_installsystemd --name=cognos-subscriber
 	dh_installsystemd --name=cognos-app
-	dh_installsystemd --name=cognos-rbac

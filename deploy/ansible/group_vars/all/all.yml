@@ -75,11 +75,6 @@ app_ports:
   pubsub: 5555
   publisher: 5556
 
-rbac_ports:
-  db: 1027
-  api: 6721
-  frontend: 6720
-
 cognos_cluster_id: 'CL_ID_1'
 
 scmc_cxl_mock_enable: false
@@ -87,17 +82,6 @@ management_server_type: ''
 application_server_type: 'CMMH'
 
 cognos_install_gui_enabled: false
-cognos_rbac_enabled: true
 cognos_certificates_enabled: false
 cognos_download_artifacts_enabled: false
 cognos_cleanup_enable_log_collection: false
-
-
-rbac_username: "super_admin"
-rbac_email: "super_admin@example.com"
-# Placeholder. Set the real value in group_vars/all/passwords.yml (ansible-vault) or with --extra-vars. See the top-level README.
-rbac_password: "CHANGE_ME_RBAC_PASSWORD"
-
-rbac_db_port: "{{ rbac_ports['db'] | int }}"
-rbac_api_port: "{{ rbac_ports['api'] | int }}"
-rbac_front_port: "{{ rbac_ports['frontend'] | int }}"

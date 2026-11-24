@@ -101,7 +101,6 @@ run_component_tests() {
         sapp)
             ./scripts/run-tests.sh --ut
             (cd cognos/ui && npm ci --prefer-offline --no-audit --no-fund && npm run test:coverage)
-            (cd cognos/rbac/core/bin/rbac-client-repo && npm ci --prefer-offline --no-audit --no-fund && npm run test:coverage)
             ;;
         *) "${wrapper[@]}" ./scripts/build.sh --run-tests ;;
     esac
@@ -201,9 +200,7 @@ restore_owner() {
         [[ -d $c ]] && dirs+=("$c")
     done
     # sapp's debian/rules and its tests run npm and pytest inside apps/sapp.
-    for c in cognos/ui/node_modules cognos/ui/build cognos/ui/coverage \
-        cognos/rbac/core/bin/rbac-client-repo/node_modules cognos/rbac/core/bin/rbac-client-repo/coverage \
-        scripts/test-reports; do
+    for c in cognos/ui/node_modules cognos/ui/build cognos/ui/coverage scripts/test-reports; do
         [[ -d $ROOT/apps/sapp/$c ]] && dirs+=("$ROOT/apps/sapp/$c")
     done
     [[ ${#dirs[@]} -gt 0 ]] || return 0
