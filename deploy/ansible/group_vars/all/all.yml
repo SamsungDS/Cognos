@@ -85,4 +85,3 @@ cognos_install_gui_enabled: false
 cognos_certificates_enabled: false
 cognos_download_artifacts_enabled: false
 cognos_cleanup_enable_log_collection: false
-
