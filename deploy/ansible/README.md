@@ -383,6 +383,10 @@ The playbooks manage the host firewall and SELinux port mapping for Cognos servi
   * The `cognos-cxl-mock` package is installed on the application servers instead of `cognos-cxl`, so it must be present in the `artifacts/SVK` directory.
   * In mock mode, the application server services are started but not enabled to start at boot.
 
+### Non-interactive installation on Ubuntu
+
+The first step on every host (`validate_os`, with the OS check) sets `DEBIAN_FRONTEND=noninteractive` in `/etc/environment` on Ubuntu and checks that a new session sees it, so that no apt prompt can stop the installation (for example the "Pending kernel upgrade" dialog of needrestart). The setting stays after the installation.
+
 ### cognos_install_gui_enabled
 
 * Set `cognos_install_gui_enabled: false` to deploy Cognos without the SCMC GUI. **This is the default.**

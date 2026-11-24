@@ -16,3 +16,26 @@
       {{ ansible_distribution }} version is must be >= {{ min_supported_major_versions }}, <= {{ max_supported_major_versions }}.
       Current version is {{ ansible_distribution_version }}
     success_msg: "OS {{ ansible_distribution }} version is correct: {{ ansible_distribution_version }}"
+
+# On Ubuntu the installation must never stop at a prompt: apt and its hooks would wait forever for an answer (for
+# example needrestart's "Pending kernel upgrade" dialog on a host with a newer kernel installed than the running
+# one). DEBIAN_FRONTEND in /etc/environment applies to every later session, so to every task and script of the
+# installation, also through become. It stays set after the installation.
+- name: Make apt non-interactive for the installation (Ubuntu)
+  ansible.builtin.lineinfile:
+    path: /etc/environment
+    regexp: '^DEBIAN_FRONTEND='
+    line: DEBIAN_FRONTEND=noninteractive
+  become: true
+  when: ansible_distribution == 'Ubuntu'
+
+- name: Reconnect, so that the next tasks run in a session with the new environment
+  ansible.builtin.meta: reset_connection
+
+- name: Check that a new session runs apt non-interactively (Ubuntu)
+  ansible.builtin.command: printenv DEBIAN_FRONTEND
+  register: validate_os_debian_frontend
+  changed_when: false
+  failed_when: validate_os_debian_frontend.stdout != 'noninteractive'
+  become: true
+  when: ansible_distribution == 'Ubuntu'
