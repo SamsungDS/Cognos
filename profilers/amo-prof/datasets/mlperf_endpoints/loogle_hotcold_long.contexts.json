@@ -1,0 +1,212 @@
+[
+ {
+  "group": 0,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 275772
+ },
+ {
+  "group": 1,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 269426
+ },
+ {
+  "group": 2,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 244053
+ },
+ {
+  "group": 3,
+  "tag": "cold",
+  "conversations": 5,
+  "system_chars": 268023
+ },
+ {
+  "group": 4,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 232290
+ },
+ {
+  "group": 5,
+  "tag": "cold",
+  "conversations": 5,
+  "system_chars": 321952
+ },
+ {
+  "group": 6,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 287725
+ },
+ {
+  "group": 7,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 329273
+ },
+ {
+  "group": 8,
+  "tag": "cold",
+  "conversations": 5,
+  "system_chars": 331463
+ },
+ {
+  "group": 9,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 209162
+ },
+ {
+  "group": 10,
+  "tag": "cold",
+  "conversations": 5,
+  "system_chars": 249398
+ },
+ {
+  "group": 11,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 261430
+ },
+ {
+  "group": 12,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 265541
+ },
+ {
+  "group": 13,
+  "tag": "cold",
+  "conversations": 5,
+  "system_chars": 408297
+ },
+ {
+  "group": 14,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 251270
+ },
+ {
+  "group": 15,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 268730
+ },
+ {
+  "group": 16,
+  "tag": "cold",
+  "conversations": 5,
+  "system_chars": 400354
+ },
+ {
+  "group": 17,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 333000
+ },
+ {
+  "group": 18,
+  "tag": "cold",
+  "conversations": 5,
+  "system_chars": 232330
+ },
+ {
+  "group": 19,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 310710
+ },
+ {
+  "group": 20,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 302617
+ },
+ {
+  "group": 21,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 206558
+ },
+ {
+  "group": 22,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 425430
+ },
+ {
+  "group": 23,
+  "tag": "cold",
+  "conversations": 4,
+  "system_chars": 323864
+ },
+ {
+  "group": 24,
+  "tag": "cold",
+  "conversations": 4,
+  "system_chars": 273521
+ },
+ {
+  "group": 25,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 225173
+ },
+ {
+  "group": 26,
+  "tag": "cold",
+  "conversations": 4,
+  "system_chars": 253279
+ },
+ {
+  "group": 27,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 345892
+ },
+ {
+  "group": 28,
+  "tag": "cold",
+  "conversations": 4,
+  "system_chars": 235062
+ },
+ {
+  "group": 29,
+  "tag": "cold",
+  "conversations": 4,
+  "system_chars": 260185
+ },
+ {
+  "group": 30,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 244581
+ },
+ {
+  "group": 31,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 257244
+ },
+ {
+  "group": 32,
+  "tag": "cold",
+  "conversations": 4,
+  "system_chars": 394526
+ },
+ {
+  "group": 33,
+  "tag": "cold",
+  "conversations": 4,
+  "system_chars": 212495
+ },
+ {
+  "group": 34,
+  "tag": "hot",
+  "conversations": 17,
+  "system_chars": 191125
+ }
+]

@@ -1,0 +1,49 @@
+# Warmup A ("new traffic"): 15 min on 30 sessions that are NOT in the measured
+# 300-session file, so the measured run starts with a warm server and L2/L3
+# but none of its own prompts cached. Run right before gemma4_31b_agentic_nex.yaml
+# on the same SGLang server (run-mlperfep-nex-warm.sh new).
+# Keep model_params and load_pattern identical to the measured config.
+name: "gemma4-31b-agentic-nex-l35-warmup"
+version: "1.0"
+type: "online"
+
+model_params:
+  name: "google/gemma-4-31b-it"
+  tokenizer_name: "/root/.cache/huggingface/hub/models--google--gemma-4-31b-it/snapshots/3548789868c5356dbf307c98e6f609007b82b3eb"
+  temperature: 1.0
+  top_k: 64
+  top_p: 0.95
+  max_new_tokens: 4096
+  streaming: "on"
+  chat_template_kwargs:
+    enable_thinking: false
+
+datasets:
+  - name: "nex-agentic-coding-warmup"
+    type: "performance"
+    path: "/root/git/mlperfep/endpoints/gemma4-dataset/agentic/nex_agentic_coding_warmup_30.jsonl"
+    agentic_inference:
+      turn_timeout_s: 900.0 # a stuck warmup request must not hold up the measured run
+      enable_salt: true
+      inject_tool_delay: false
+      stop_issuing_on_first_user_complete: true
+
+settings:
+  runtime:
+    max_issue_duration_ms: 600000 # 10 min: server warm-up only
+
+  load_pattern:
+    type: "agentic_inference"
+    target_concurrency: 16 # warmup file has only 30 sessions
+
+  client:
+    num_workers: 8
+    worker_initialization_timeout: 180
+
+endpoint_config:
+  endpoints:
+    - "http://localhost:30000"
+  api_key: null
+  api_type: "openai"
+
+report_dir: "results/sglang_gemma4_31b_agentic_nex_l35_warmup/"
