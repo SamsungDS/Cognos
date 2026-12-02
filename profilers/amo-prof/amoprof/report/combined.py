@@ -14045,6 +14045,23 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
 
     _l35_tiles = ""
 
+    # Which store backs L3.5, and whether it publishes accounting amoprof can
+    # read.  Store-side used / capacity / KV occupancy come from Mooncake's
+    # master exporter only.  A cama_v2 memory node runs amoprof's own service,
+    # which reports host metrics (CPU, DRAM, network) and nothing from the
+    # store, so these tiles said "check that the master exporter was scraped"
+    # about an exporter this backend does not have.
+    _l35_store = str(_pick(setup, ["HiCache storage backend", "hicache_storage_backend"],
+                           "") or "").strip()
+    # Used only where the store figure is already missing.
+    _l35_store_unread = bool(_l35_store) and _l35_store.lower() not in ("mooncake", "none", "file")
+    _l35_store_why = (
+        f"{_l35_store} exports no store metrics — no allocated bytes, capacity or KV "
+        f"occupancy. amoprof reads those from Mooncake's master exporter only; the memory "
+        f"node's amoprof service reports host metrics (CPU, DRAM, network), not what the "
+        f"store holds. A store-side exporter for {_l35_store} would fill this tile."
+        if _l35_store_unread else "")
+
     def _pk(_k):
         _v = [x for x in (_l35s.get(_k) or []) if x == x and x > 0]
         return max(_v) if _v else 0.0
@@ -14058,6 +14075,10 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
     # Fall back to the single segment_* pair when the split is unavailable.
     if _mem_u <= 0 and _l35_used_gb > 0:
         _mem_u, _mem_c = _l35_used_gb, _l35_cap_gb
+    # Any store accounting found means the store does report; the reason
+    # above is only for a store that reported nothing at all.
+    if _mem_u > 0 or _sto_u > 0:
+        _l35_store_why = ""
 
     for _lbl, _u, _c, _note in (
             ("L3.5 memory used — raw", _mem_u, _mem_c,
@@ -14075,6 +14096,7 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
             if _TIER == "L3.5":
                 _l35_tiles += kpi_card(
                     _lbl, "not collected",
+                    _l35_store_why or
                     "The store did not report this tier's allocated bytes in "
                     "this window (master_allocated_bytes / "
                     "master_allocated_file_size_bytes, via "
@@ -14578,7 +14600,9 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
         # Rendered unconditionally, with the same three empty states as L1/L2/L3.
         (kpi_card(
             "L3.5 KV utilization",
-            (f"{_l35kpi_fill_pct:.1f} %" if _l35kpi_ok else "—"),
+            (f"{_l35kpi_fill_pct:.1f} %" if _l35kpi_ok else
+             (f"not reported by {_l35_store}"
+              if (_l35_store_why and _l35kpi_used_gb <= 0) else "—")),
             ((f"peak {_l35kpi_fill_peak:.1f}% · "
               + (f"{_l35kpi_used_gb:.1f} / {_l35kpi_cap_gb:.0f} GB · "
                  if _l35kpi_cap_gb > 0 else "")
@@ -14587,7 +14611,7 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
               + _l35kpi_src)
              if _l35kpi_ok else
              (f"{_l35kpi_used_gb:.1f} GB resident"
-              if _l35kpi_used_gb > 0 else "not measured in this run")),
+              if _l35kpi_used_gb > 0 else (_l35_store_why or "not measured in this run"))),
             accent=(_l35kpi_fill_peak >= 85),
             target=((f"×{_l35kpi_replicas:.0f} replicas — logical KV ≈ "
                      f"{_l35kpi_fill_pct / _l35kpi_replicas:.1f}%")
@@ -14596,8 +14620,9 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
                      ("no capacity metric exported by the store — "
                       "utilization % cannot be computed"
                       if _l35kpi_used_gb > 0 else
-                      "no L3.5 store exporter scraped "
-                      "(mooncake_* / master_* metrics absent)"))),
+                      (f"{_l35_store} publishes no KV occupancy" if _l35_store_why else
+                       "no L3.5 store exporter scraped "
+                       "(mooncake_* / master_* metrics absent)")))),
             target_tip=("Used bytes are physical, so a replicated KV object is "
                         "counted once per replica. Divide by mooncake_replica_count "
                         "for the logical footprint. The store is a general object "
