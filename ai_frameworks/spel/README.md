@@ -23,7 +23,8 @@ sudo ./scripts/dependencies/install.sh
 # Or install directly to the venv set up by install.sh and run UTs
 ./scripts/build.sh -t
 
-# To build with CMM-DC support instead of using the simulator, follow the instructions in third_party/cmmdc_hw to set up ndc-api build and add the -w option to the build script
+# To build for NDC hardware instead of the simulator, build the NDC API submodule as described in
+# third_party/ndc_hw/README.md, then add the -w option to the build script
 ./scripts/build.sh -r -w
 ```
 ### Demo
@@ -35,10 +36,10 @@ Run the Qwen3-0.6B inference demo on a SPEL device. Model weights are downloaded
 ./scripts/build.sh --demo
 
 # Run on a specific named backend
-./scripts/build.sh --demo spel_cmmdc_sim
+./scripts/build.sh --demo spel_ndc_sim
 
 # Build, run tests, run the demo
-./scripts/build.sh --run-tests --demo spel_cmmdc_sim
+./scripts/build.sh --run-tests --demo spel_ndc_sim
 ```
 
 ### Install
@@ -73,12 +74,12 @@ import torch
 # {device_index: backend_name} for all registered devices
 mapping = torch.spel.get_backend_mapping()
 print(mapping)
-# {0: 'spel_cmmdc_sim'}
+# {0: 'spel_ndc_sim'}
 
 # Look up a single device
 name = torch.spel.get_backend_name(0)
 print(name)
-# 'spel_cmmdc_sim'
+# 'spel_ndc_sim'
 ```
 
 ### Selecting a device
@@ -337,7 +338,8 @@ After adding your backend to `third_party/`, rebuild and test:
 See the following example implementations in this repository:
 
 - `third_party/openreg/` - Reference implementation based on PyTorch's OpenReg
-- `third_party/cmmdc_sim/` - CMMDC simulator backend demonstrating full implementation
+- `third_party/ndc_sim/` - NDC simulator backend demonstrating full implementation
+- `third_party/ndc_hw/` - NDC hardware backend built on the [NDC API](https://github.com/opencomputeproject/samsung-ndc), with ARM kernels for offloaded compute ops
 
 ## Using SPEL Device in Python
 
@@ -445,8 +447,8 @@ print(f"Backend mapping: {mapping}")
 for device_idx, backend_name in torch.spel.get_backend_mapping().items():
     print(f"Device {device_idx} -> {backend_name}")
 # Output example:
-# Device 0 -> spel_cmmdc_sim
-# Device 1 -> spel_cmmdc_sim
+# Device 0 -> spel_ndc_sim
+# Device 1 -> spel_ndc_sim
 ```
 
 ### Creating Tensors on SPEL Device
@@ -501,4 +503,4 @@ if torch.spel.device_count() > 0:
 ```
 
 ## Known issues
-- Recursive autoloading can happen when installing the release wheel and trying to run `import torch` while in the spel repo root. Jira: [internal link removed]
+- Recursive autoloading can happen when installing the release wheel and trying to run `import torch` while in the spel repo root.

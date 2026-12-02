@@ -60,13 +60,13 @@ NDCresult ndcGetDeviceCpuUtil(float *util, NDCdevice dev); // not implemented ye
 
 NDCresult ndcGetDeviceCount(int *count);
 
-int ndcGetCurrentDevice(); // not implemented yet for the CMMDC hardware
+int ndcGetCurrentDevice(); // not implemented yet for the NDC hardware
 
 NDCresult ndcGetDevice(NDCdevice *dev, int dev_id);
 
 NDCresult ndcGetDeviceName(NDCdevice dev, char *name, int len); // not implemented yet for mock 
 
-NDCresult ndcSetCurrentDevice(int dev_id); // not implemented yet for the CMMDC hardware
+NDCresult ndcSetCurrentDevice(int dev_id); // not implemented yet for the NDC hardware
 
 /**
  * @defgroup Context

@@ -228,10 +228,10 @@ int main(int argc, char* argv[]) {
   // the ONLY device-side timestamp capture: the kernel brackets its own body
   // with the device clock so the host never folds launch overhead into the
   // measured span.
-  struct CmmdcLaunchRecord* d_record = NULL;
+  struct NdcLaunchRecord* d_record = NULL;
   if (d_args->record_d != 0) {
     d_record =
-        mmap_aligned(d_args->record_d, sizeof(struct CmmdcLaunchRecord), fd);
+        mmap_aligned(d_args->record_d, sizeof(struct NdcLaunchRecord), fd);
     if (!d_record) {
       LOG_ERROR("Failed to map launch record");
     }
@@ -268,7 +268,7 @@ int main(int argc, char* argv[]) {
     d_record->completed = 1;
     // Flush so the host's later read sees the device-written timestamps
     // even if its cache holds a stale copy of the slot.
-    clflush(d_record, sizeof(struct CmmdcLaunchRecord));
+    clflush(d_record, sizeof(struct NdcLaunchRecord));
   }
 
   LOG_DEBUG("GEMM execution time: %.3f us", end - start);

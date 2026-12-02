@@ -1,9 +1,9 @@
 
 /* ============================================================================
- * Compute Operations for CMMDC Simulator Backend
+ * Compute Operations for NDC Simulator Backend
  *
  * This file demonstrates how to implement compute operations for the
- * CMMDC simulator backend. Since the simulator uses host-accessible memory,
+ * NDC simulator backend. Since the simulator uses host-accessible memory,
  * we can directly access tensor data for computation.
  *
  * Note: This is a simple reference implementation. Production backends
@@ -36,7 +36,7 @@ extern "C" {
 // Temporary placeholders for some NDC APIs
 // Remove once we have real ndc context, module, and function calls implemented
 
-// Global NDC handles (defined in cmmdc_hw_backend.cpp)
+// Global NDC handles (defined in ndc_hw_backend.cpp)
 extern NDCdevice g_dev;
 extern NDCcontext g_ctx;
 extern NDCmodule g_module;
@@ -45,8 +45,8 @@ extern NDCmodule g_module;
 extern std::map<std::string, NDCfunction> g_kernel_functions;
 extern bool g_ndc_initialized;
 
-// Defined in cmmdc_hw_backend.cpp (not provided by the linked NDC library).
-extern int ndcGetCurrentDevice();
+// Defined in ndc_hw_backend.cpp (not provided by the linked NDC library).
+extern int ndc_hw_get_current_device();
 
 // ============================================================================
 // Helper Functions
@@ -114,7 +114,7 @@ static const char* dtype_to_string(SpelDtype dtype) {
 //
 // One fixed-capacity ring per device. Each kernel launch (while profiling is
 // enabled) claims the next monotonic slot; the kernel process writes
-// t_start_ns/t_end_ns into that slot's CmmdcLaunchRecord over CXL/DAX. An event
+// t_start_ns/t_end_ns into that slot's NdcLaunchRecord over CXL/DAX. An event
 // is just the submission-counter value at record time (cheap, non-blocking).
 // elapsed() resolves a [start,end) event pair against the recorded timestamps:
 // start = t_start_ns of record(e_start.pos), end = t_end_ns of
@@ -131,7 +131,7 @@ constexpr uint64_t kRingCapacity = 4096;
 
 struct DeviceRing {
   std::atomic<int> enabled{0};
-  CmmdcLaunchRecord* records = nullptr; // kRingCapacity slots in CXL memory
+  NdcLaunchRecord* records = nullptr; // kRingCapacity slots in CXL memory
   std::atomic<uint64_t> write_idx{0}; // monotonic submission counter
   std::atomic<uint64_t> drops{0};
   // ASYNC-READINESS: a per-device completion counter belongs here — the
@@ -155,7 +155,7 @@ bool valid_device(int d) {
 
 #ifndef NDEBUG
 // Host monotonic clock in ns — used only for the debug launch-overhead delta.
-int64_t cmmdc_hw_now_ns() {
+int64_t ndc_hw_now_ns() {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return static_cast<int64_t>(ts.tv_sec) * 1000000000LL +
@@ -168,8 +168,8 @@ int64_t cmmdc_hw_now_ns() {
 // Claim the next ring slot for a launch on `device`. Returns the host pointer
 // to the slot (for ndcMemGetDevicePointer) and writes its monotonic position
 // to *out_pos. Returns nullptr when profiling is disabled for this device.
-// Internal to the backend (called from cmmdc_hw_mm_fp32).
-CmmdcLaunchRecord* cmmdc_hw_profiler_claim_slot(int device, uint64_t* out_pos) {
+// Internal to the backend (called from ndc_hw_mm_fp32).
+NdcLaunchRecord* ndc_hw_profiler_claim_slot(int device, uint64_t* out_pos) {
   if (!valid_device(device)) {
     return nullptr;
   }
@@ -182,24 +182,24 @@ CmmdcLaunchRecord* cmmdc_hw_profiler_claim_slot(int device, uint64_t* out_pos) {
   if (out_pos != nullptr) {
     *out_pos = pos;
   }
-  CmmdcLaunchRecord* slot = &ring.records[pos % kRingCapacity];
+  NdcLaunchRecord* slot = &ring.records[pos % kRingCapacity];
   // Reset the slot so a stale `completed` from a prior wrap can't be misread.
   slot->kernel_id = pos;
   slot->completed = 0;
   slot->t_start_ns = 0;
   slot->t_end_ns = 0;
-  ndcMemFlushCpuCache(slot, sizeof(CmmdcLaunchRecord));
+  ndcMemFlushCpuCache(slot, sizeof(NdcLaunchRecord));
   return slot;
 }
 
 extern "C" {
 
-int cmmdc_hw_prof_supported(int local_device) {
+int ndc_hw_prof_supported(int local_device) {
   (void)local_device;
   return 1;
 }
 
-void cmmdc_hw_prof_set_enabled(int local_device, int enabled) {
+void ndc_hw_prof_set_enabled(int local_device, int enabled) {
   if (!valid_device(local_device)) {
     return;
   }
@@ -208,11 +208,11 @@ void cmmdc_hw_prof_set_enabled(int local_device, int enabled) {
     if (ring.records == nullptr) {
       void* mem = nullptr;
       if (NDC_SUCCESS ==
-          ndcMemAlloc(&mem, sizeof(CmmdcLaunchRecord) * kRingCapacity)) {
-        std::memset(mem, 0, sizeof(CmmdcLaunchRecord) * kRingCapacity);
-        ring.records = static_cast<CmmdcLaunchRecord*>(mem);
+          ndcMemAlloc(&mem, sizeof(NdcLaunchRecord) * kRingCapacity)) {
+        std::memset(mem, 0, sizeof(NdcLaunchRecord) * kRingCapacity);
+        ring.records = static_cast<NdcLaunchRecord*>(mem);
       } else {
-        ndcDebug("cmmdc_hw profiler: failed to allocate ring\n");
+        ndcDebug("ndc_hw profiler: failed to allocate ring\n");
         return;
       }
     }
@@ -237,16 +237,16 @@ void cmmdc_hw_prof_set_enabled(int local_device, int enabled) {
 
 // Events are created and destroyed during RECORD_FUNCTION
 // construction/destruction
-void* cmmdc_hw_event_create(int local_device) {
+void* ndc_hw_event_create(int local_device) {
   (void)local_device;
   return new HwEvent{-1, 0};
 }
 
-void cmmdc_hw_event_destroy(void* ev) {
+void ndc_hw_event_destroy(void* ev) {
   delete static_cast<HwEvent*>(ev);
 }
 
-void cmmdc_hw_event_record(void* ev, int local_device) {
+void ndc_hw_event_record(void* ev, int local_device) {
   // Cheap/non-blocking: just snapshot the current submission counter. The
   // device timestamps for these launches are resolved later in elapsed().
   if (ev == nullptr || !valid_device(local_device)) {
@@ -257,7 +257,7 @@ void cmmdc_hw_event_record(void* ev, int local_device) {
   e->pos = g_rings[local_device].write_idx.load(std::memory_order_relaxed);
 }
 
-int64_t cmmdc_hw_event_elapsed_ns(const void* start, const void* end) {
+int64_t ndc_hw_event_elapsed_ns(const void* start, const void* end) {
   if (start == nullptr || end == nullptr) {
     return 0;
   }
@@ -281,23 +281,23 @@ int64_t cmmdc_hw_event_elapsed_ns(const void* start, const void* end) {
   // can be unit-tested without the device. compute.cpp owns the side effects
   // each status implies: drop-counter bump on overwrite, cache flush before
   // reads.
-  const CmmdcResolveStatus status = cmmdc_hw_resolve_indices(
+  const NdcResolveStatus status = ndc_hw_resolve_indices(
       kRingCapacity, s->pos, e->pos, latest, &first_idx, &last_idx);
   switch (status) {
-    case CMMDC_RESOLVE_HOST_ONLY:
-    case CMMDC_RESOLVE_PENDING:
+    case NDC_RESOLVE_HOST_ONLY:
+    case NDC_RESOLVE_PENDING:
       return 0;
-    case CMMDC_RESOLVE_OVERWRITTEN:
+    case NDC_RESOLVE_OVERWRITTEN:
       // Span's oldest record was lapped — data gone. Count the drop and report
       // an error rather than ever returning stale bytes.
       ring.drops.fetch_add(1, std::memory_order_relaxed);
       return -1;
-    case CMMDC_RESOLVE_OK:
+    case NDC_RESOLVE_OK:
       break;
   }
 
-  CmmdcLaunchRecord* first = &ring.records[first_idx];
-  CmmdcLaunchRecord* last = &ring.records[last_idx];
+  NdcLaunchRecord* first = &ring.records[first_idx];
+  NdcLaunchRecord* last = &ring.records[last_idx];
   // Invalidate any stale host-cached copy before reading device-written data
   // (visibility, not ordering). ndcMemFlushCpuCache is the host primitive
   // (x86 CLFLUSH writes back + invalidates); the aarch64 `dc civac` in
@@ -309,8 +309,8 @@ int64_t cmmdc_hw_event_elapsed_ns(const void* start, const void* end) {
   // spin-with-backoff on an acquire-load of `completed` (paired with the
   // kernel's release store) before flush+read. Driven from the stub's
   // synchronize() drain — once per session, not per resolution.
-  ndcMemFlushCpuCache(first, sizeof(CmmdcLaunchRecord));
-  ndcMemFlushCpuCache(last, sizeof(CmmdcLaunchRecord));
+  ndcMemFlushCpuCache(first, sizeof(NdcLaunchRecord));
+  ndcMemFlushCpuCache(last, sizeof(NdcLaunchRecord));
 
   const int64_t t0 = first->t_start_ns;
   const int64_t t1 = last->t_end_ns;
@@ -318,7 +318,7 @@ int64_t cmmdc_hw_event_elapsed_ns(const void* start, const void* end) {
   return delta > 0 ? delta : 0;
 }
 
-uint64_t cmmdc_hw_profiler_drop_count(int local_device) {
+uint64_t ndc_hw_profiler_drop_count(int local_device) {
   if (!valid_device(local_device)) {
     return 0;
   }
@@ -345,14 +345,14 @@ uint64_t cmmdc_hw_profiler_drop_count(int local_device) {
  * @param out Output tensor C with shape [M, N]
  * @return SPEL_STATUS_SUCCESS on success, error code otherwise
  */
-static SpelStatus cmmdc_hw_mm_fp32(
+static SpelStatus ndc_hw_mm_fp32(
     const SpelTensorDesc* a,
     const SpelTensorDesc* b,
     SpelTensorDesc* out) {
   // Validate inputs - check for nullptr first before dereferencing
   if (!a || !b || !out) {
     ndcDebug(
-        "cmmdc_hw_mm_fp32: nullptr input detected (a=%p, b=%p, out=%p)\n",
+        "ndc_hw_mm_fp32: nullptr input detected (a=%p, b=%p, out=%p)\n",
         a,
         b,
         out);
@@ -362,7 +362,7 @@ static SpelStatus cmmdc_hw_mm_fp32(
   // Check data pointers are not null
   if (!a->data || !b->data || !out->data) {
     ndcDebug(
-        "cmmdc_hw_mm_fp32: nullptr data pointer detected (a->data=%p, b->data=%p, out->data=%p)\n",
+        "ndc_hw_mm_fp32: nullptr data pointer detected (a->data=%p, b->data=%p, out->data=%p)\n",
         a->data,
         b->data,
         out->data);
@@ -439,10 +439,10 @@ static SpelStatus cmmdc_hw_mm_fp32(
   // pointer to the kernel so it stamps body-boundary timestamps there. When
   // disabled, record_d stays 0 and the kernel skips timestamp capture.
   args->record_d = 0;
-  CmmdcLaunchRecord* rec_h = nullptr;
+  NdcLaunchRecord* rec_h = nullptr;
   {
     uint64_t rec_pos = 0;
-    rec_h = cmmdc_hw_profiler_claim_slot(ndcGetCurrentDevice(), &rec_pos);
+    rec_h = ndc_hw_profiler_claim_slot(ndc_hw_get_current_device(), &rec_pos);
     if (rec_h != nullptr) {
       void* rec_d = nullptr;
       if (NDC_SUCCESS == ndcMemGetDevicePointer(&rec_d, (void*)rec_h)) {
@@ -484,16 +484,16 @@ static SpelStatus cmmdc_hw_mm_fp32(
   // never sees — the headline payoff of deferred ring timing. Safe to read the
   // record here because ndcLaunchFunc is synchronous: the kernel has finished
   // writing t_start_ns/t_end_ns by the time it returns.
-  const int64_t host_launch_start_ns = cmmdc_hw_now_ns();
+  const int64_t host_launch_start_ns = ndc_hw_now_ns();
   ndcLaunchFunc(it->second, (void*)args_d);
-  const int64_t host_launch_end_ns = cmmdc_hw_now_ns();
+  const int64_t host_launch_end_ns = ndc_hw_now_ns();
   if (rec_h != nullptr) {
-    ndcMemFlushCpuCache(rec_h, sizeof(CmmdcLaunchRecord));
+    ndcMemFlushCpuCache(rec_h, sizeof(NdcLaunchRecord));
     const int64_t host_span_ns = host_launch_end_ns - host_launch_start_ns;
     const int64_t device_span_ns = rec_h->t_end_ns - rec_h->t_start_ns;
     if (device_span_ns > 0) {
       ndcDebug(
-          "cmmdc_hw mm: host launch span %ld ns, device body %ld ns, launch "
+          "ndc_hw mm: host launch span %ld ns, device body %ld ns, launch "
           "overhead %ld ns\n",
           (long)host_span_ns,
           (long)device_span_ns,
@@ -525,15 +525,15 @@ static SpelStatus cmmdc_hw_mm_fp32(
  * @param out Output tensor C with shape [M, N]
  * @return SPEL_STATUS_SUCCESS on success, error code otherwise
  */
-SpelStatus cmmdc_hw_mm(
+SpelStatus ndc_hw_mm(
     const SpelTensorDesc* a,
     const SpelTensorDesc* b,
     SpelTensorDesc* out) {
-  ndcDebug("Starting 2d matmul on cmmdc_hw\n");
+  ndcDebug("Starting 2d matmul on ndc_hw\n");
   // Validate inputs - check for nullptr first before dereferencing
   if (!a || !b || !out) {
     ndcDebug(
-        "cmmdc_hw_mm: nullptr input detected (a=%p, b=%p, out=%p)\n",
+        "ndc_hw_mm: nullptr input detected (a=%p, b=%p, out=%p)\n",
         a,
         b,
         out);
@@ -543,7 +543,7 @@ SpelStatus cmmdc_hw_mm(
   // Check data pointers are not null
   if (!a->data || !b->data) {
     ndcDebug(
-        "cmmdc_hw_mm: nullptr data pointer detected (a->data=%p, b->data=%p)\n",
+        "ndc_hw_mm: nullptr data pointer detected (a->data=%p, b->data=%p)\n",
         a->data,
         b->data);
     return SPEL_STATUS_FAILURE;
@@ -586,8 +586,8 @@ SpelStatus cmmdc_hw_mm(
   switch (a->dtype) {
     case SPEL_DTYPE_FLOAT32:
       // Check environment variable at runtime to enable/disable hardware matmul
-      if (getenv("ENABLE_CMMDC_HW_MM_FP32") != nullptr) {
-        return cmmdc_hw_mm_fp32(a, b, out);
+      if (getenv("ENABLE_NDC_HW_MM_FP32") != nullptr) {
+        return ndc_hw_mm_fp32(a, b, out);
       } else {
         return SPEL_STATUS_NOT_IMPLEMENTED;
       }
@@ -619,38 +619,38 @@ SpelStatus cmmdc_hw_mm(
    * @param out Output tensor
    * @return SPEL_STATUS_SUCCESS on success, error code otherwise
    */
-  static SpelStatus cmmdc_hw_mul_fp32(
+  static SpelStatus ndc_hw_mul_fp32(
       const SpelTensorDesc* a,
       const SpelTensorDesc* b,
       SpelTensorDesc* out) {
-    ndcDebug("cmmdc_hw_mul_fp32: starting\n");
+    ndcDebug("ndc_hw_mul_fp32: starting\n");
     
     // Validate inputs - check for nullptr first before dereferencing
     if (!a || !b || !out) {
-      ndcDebug("cmmdc_hw_mul_fp32: nullptr input detected (a=%p, b=%p, out=%p)\n", a, b, out);
+      ndcDebug("ndc_hw_mul_fp32: nullptr input detected (a=%p, b=%p, out=%p)\n", a, b, out);
       return SPEL_STATUS_FAILURE;
     }
     
     // Validate dtypes - all must be FP32
     if (a->dtype != SPEL_DTYPE_FLOAT32 || b->dtype != SPEL_DTYPE_FLOAT32 || out->dtype != SPEL_DTYPE_FLOAT32) {
-      ndcDebug("cmmdc_hw_mul_fp32: dtype mismatch (a=%d, b=%d, out=%d) - only FP32 supported\n",
+      ndcDebug("ndc_hw_mul_fp32: dtype mismatch (a=%d, b=%d, out=%d) - only FP32 supported\n",
                a->dtype, b->dtype, out->dtype);
       return SPEL_STATUS_NOT_IMPLEMENTED;
     }
     
     // Check if tensors are contiguous - only support contiguous case
     if (!a->is_contiguous) {
-      ndcDebug("cmmdc_hw_mul_fp32: input tensor 'a' is not contiguous\n");
+      ndcDebug("ndc_hw_mul_fp32: input tensor 'a' is not contiguous\n");
       return SPEL_STATUS_NOT_IMPLEMENTED;
     }
     
     if (!b->is_contiguous) {
-      ndcDebug("cmmdc_hw_mul_fp32: input tensor 'b' is not contiguous\n");
+      ndcDebug("ndc_hw_mul_fp32: input tensor 'b' is not contiguous\n");
       return SPEL_STATUS_NOT_IMPLEMENTED;
     }
     
     if (!out->is_contiguous) {
-      ndcDebug("cmmdc_hw_mul_fp32: output tensor 'out' is not contiguous\n");
+      ndcDebug("ndc_hw_mul_fp32: output tensor 'out' is not contiguous\n");
       return SPEL_STATUS_NOT_IMPLEMENTED;
     }
     
@@ -674,14 +674,14 @@ SpelStatus cmmdc_hw_mm(
     
     // Support scalar broadcasting: other can be a scalar (1 element)
     if (b_elements != 1 && b_elements != num_elements) {
-      ndcDebug("cmmdc_hw_mul_fp32: element count mismatch (a=%ld, b=%ld) - broadcasting not supported\n",
+      ndcDebug("ndc_hw_mul_fp32: element count mismatch (a=%ld, b=%ld) - broadcasting not supported\n",
                num_elements, b_elements);
       return SPEL_STATUS_NOT_IMPLEMENTED;
     }
     
     // Validate output has same number of elements as input, if not fallback to CPU
     if (num_elements != out_elements) {
-      ndcDebug("cmmdc_hw_mul_fp32: output element count mismatch (a=%ld, out=%ld)\n",
+      ndcDebug("ndc_hw_mul_fp32: output element count mismatch (a=%ld, out=%ld)\n",
                num_elements, out_elements);
       return SPEL_STATUS_NOT_IMPLEMENTED;
     }
@@ -691,9 +691,9 @@ SpelStatus cmmdc_hw_mm(
     size_t b_bytes = (size_t)b_elements * sizeof(float);
     size_t out_bytes = (size_t)out_elements * sizeof(float);
     
-    ndcDebug("cmmdc_hw_mul_fp32: num_elements=%ld, b_elements=%ld, out_elements=%ld\n",
+    ndcDebug("ndc_hw_mul_fp32: num_elements=%ld, b_elements=%ld, out_elements=%ld\n",
              num_elements, b_elements, out_elements);
-    ndcDebug("cmmdc_hw_mul_fp32: a_bytes=%zu, b_bytes=%zu, out_bytes=%zu\n",
+    ndcDebug("ndc_hw_mul_fp32: a_bytes=%zu, b_bytes=%zu, out_bytes=%zu\n",
              a_bytes, b_bytes, out_bytes);
   
     // Get host pointers for data buffers
@@ -784,7 +784,7 @@ SpelStatus cmmdc_hw_mm(
     ndcDebug("Freeing args structure\n");
     ndcMemFree(args);
   
-    ndcDebug("cmmdc_hw_mul_fp32: completed successfully\n");
+    ndcDebug("ndc_hw_mul_fp32: completed successfully\n");
     return SPEL_STATUS_SUCCESS;
   }
   
@@ -799,24 +799,24 @@ SpelStatus cmmdc_hw_mm(
    * @param out Output tensor
    * @return SPEL_STATUS_SUCCESS on success, error code otherwise
    */
-  SpelStatus cmmdc_hw_mul(
+  SpelStatus ndc_hw_mul(
       const SpelTensorDesc* a,
       const SpelTensorDesc* b,
       SpelTensorDesc* out) {
     if (!a || !b || !out) {
-      ndcDebug("cmmdc_hw_mul: nullptr input detected (a=%p, b=%p, out=%p)\n", a, b, out);
+      ndcDebug("ndc_hw_mul: nullptr input detected (a=%p, b=%p, out=%p)\n", a, b, out);
       return SPEL_STATUS_FAILURE;
     }
     
-    ndcDebug("cmmdc_hw_mul: a_dtype=%d, b_dtype=%d, out_dtype=%d\n",
+    ndcDebug("ndc_hw_mul: a_dtype=%d, b_dtype=%d, out_dtype=%d\n",
              a->dtype, b->dtype, out->dtype);
     
     // Dispatch based on dtype
     switch (a->dtype) {
       case SPEL_DTYPE_FLOAT32:
         // Check environment variable at runtime to enable/disable hardware mul
-        if (getenv("ENABLE_CMMDC_HW_MUL_FP32") != nullptr) {
-          return cmmdc_hw_mul_fp32(a, b, out);
+        if (getenv("ENABLE_NDC_HW_MUL_FP32") != nullptr) {
+          return ndc_hw_mul_fp32(a, b, out);
         } else {
           return SPEL_STATUS_NOT_IMPLEMENTED;
         }
@@ -837,18 +837,18 @@ SpelStatus cmmdc_hw_mm(
     }
   }
 
-  static SpelStatus cmmdc_hw_div_fp32(
+  static SpelStatus ndc_hw_div_fp32(
       SpelTensorDesc* self,
       const SpelTensorDesc* other,
       SpelTensorDesc* out,
       float alpha) {
-    ndcDebug("cmmdc_hw_div_fp32: starting\n");
+    ndcDebug("ndc_hw_div_fp32: starting\n");
     
     // Element-wise division kernel for FP32 tensors
     // Supports both tensor-tensor and tensor-scalar division
     
     if (!self || !other || !out) {
-      ndcDebug("cmmdc_hw_div_fp32: nullptr input detected (self=%p, other=%p, out=%p)\n", self, other, out);
+      ndcDebug("ndc_hw_div_fp32: nullptr input detected (self=%p, other=%p, out=%p)\n", self, other, out);
       return SPEL_STATUS_FAILURE;
     }
     
@@ -856,24 +856,24 @@ SpelStatus cmmdc_hw_mm(
     if (self->dtype != SPEL_DTYPE_FLOAT32 ||
         other->dtype != SPEL_DTYPE_FLOAT32 ||
         out->dtype != SPEL_DTYPE_FLOAT32) {
-      ndcDebug("cmmdc_hw_div_fp32: dtype mismatch (self=%d, other=%d, out=%d) - only FP32 supported\n",
+      ndcDebug("ndc_hw_div_fp32: dtype mismatch (self=%d, other=%d, out=%d) - only FP32 supported\n",
                self->dtype, other->dtype, out->dtype);
       return SPEL_STATUS_NOT_IMPLEMENTED;
     }
     
     // Check if tensors are contiguous - only support contiguous case
     if (!self->is_contiguous) {
-      ndcDebug("cmmdc_hw_div_fp32: input tensor 'self' is not contiguous\n");
+      ndcDebug("ndc_hw_div_fp32: input tensor 'self' is not contiguous\n");
       return SPEL_STATUS_NOT_IMPLEMENTED;
     }
     
     if (!other->is_contiguous) {
-      ndcDebug("cmmdc_hw_div_fp32: input tensor 'other' is not contiguous\n");
+      ndcDebug("ndc_hw_div_fp32: input tensor 'other' is not contiguous\n");
       return SPEL_STATUS_NOT_IMPLEMENTED;
     }
     
     if (!out->is_contiguous) {
-      ndcDebug("cmmdc_hw_div_fp32: output tensor 'out' is not contiguous\n");
+      ndcDebug("ndc_hw_div_fp32: output tensor 'out' is not contiguous\n");
       return SPEL_STATUS_NOT_IMPLEMENTED;
     }
     
@@ -897,14 +897,14 @@ SpelStatus cmmdc_hw_mm(
     
     // Support scalar broadcasting: other can be a scalar (1 element)
     if (other_elements != 1 && other_elements != num_elements) {
-      ndcDebug("cmmdc_hw_div_fp32: element count mismatch (self=%ld, other=%ld) - broadcasting not supported\n",
+      ndcDebug("ndc_hw_div_fp32: element count mismatch (self=%ld, other=%ld) - broadcasting not supported\n",
                num_elements, other_elements);
       return SPEL_STATUS_NOT_IMPLEMENTED;
     }
     
     // Validate output has same number of elements as input
     if (num_elements != out_elements) {
-      ndcDebug("cmmdc_hw_div_fp32: output element count mismatch (self=%ld, out=%ld)\n",
+      ndcDebug("ndc_hw_div_fp32: output element count mismatch (self=%ld, out=%ld)\n",
                num_elements, out_elements);
       return SPEL_STATUS_NOT_IMPLEMENTED;
     }
@@ -914,9 +914,9 @@ SpelStatus cmmdc_hw_mm(
     size_t other_bytes = (size_t)other_elements * sizeof(float);
     size_t out_bytes = (size_t)out_elements * sizeof(float);
     
-    ndcDebug("cmmdc_hw_div_fp32: num_elements=%ld, other_elements=%ld, out_elements=%ld\n",
+    ndcDebug("ndc_hw_div_fp32: num_elements=%ld, other_elements=%ld, out_elements=%ld\n",
              num_elements, other_elements, out_elements);
-    ndcDebug("cmmdc_hw_div_fp32: self_bytes=%zu, other_bytes=%zu, out_bytes=%zu\n",
+    ndcDebug("ndc_hw_div_fp32: self_bytes=%zu, other_bytes=%zu, out_bytes=%zu\n",
              self_bytes, other_bytes, out_bytes);
   
     // Get host pointers for data buffers
@@ -1008,26 +1008,26 @@ SpelStatus cmmdc_hw_mm(
     ndcDebug("Freeing args structure\n");
     ndcMemFree(args);
   
-    ndcDebug("cmmdc_hw_div_fp32: completed successfully\n");
+    ndcDebug("ndc_hw_div_fp32: completed successfully\n");
     return SPEL_STATUS_SUCCESS;
   }
 
-SpelStatus cmmdc_hw_div_(
+SpelStatus ndc_hw_div_(
     SpelTensorDesc* self,
     const SpelTensorDesc* other) {
     // In-place division: self = self / other * alpha
     
     if (!self || !other) {
-      ndcDebug("cmmdc_hw_div_: nullptr input detected (self=%p, other=%p)\n", self, other);
+      ndcDebug("ndc_hw_div_: nullptr input detected (self=%p, other=%p)\n", self, other);
       return SPEL_STATUS_FAILURE;
     }
     
-    ndcDebug("cmmdc_hw_div_: self_dtype=%d, other_dtype=%d\n",
+    ndcDebug("ndc_hw_div_: self_dtype=%d, other_dtype=%d\n",
              self->dtype, other->dtype);
     
     // Check dtypes match
     if (self->dtype != other->dtype) {
-      ndcDebug("cmmdc_hw_div_: dtype mismatch - self and other must have same dtype\n");
+      ndcDebug("ndc_hw_div_: dtype mismatch - self and other must have same dtype\n");
       return SPEL_STATUS_FAILURE;
     }
     
@@ -1042,7 +1042,7 @@ SpelStatus cmmdc_hw_div_(
         }
       }
       if (!other_is_scalar) {
-        ndcDebug("cmmdc_hw_div_: shape mismatch - ndim differs and other is not scalar\n");
+        ndcDebug("ndc_hw_div_: shape mismatch - ndim differs and other is not scalar\n");
         return SPEL_STATUS_FAILURE;
       }
     } else {
@@ -1050,7 +1050,7 @@ SpelStatus cmmdc_hw_div_(
         if (self->shape[i] != other->shape[i]) {
           // Check if other is scalar in this dimension
           if (other->shape[i] != 1) {
-            ndcDebug("cmmdc_hw_div_: shape mismatch at dimension %d\n", i);
+            ndcDebug("ndc_hw_div_: shape mismatch at dimension %d\n", i);
             return SPEL_STATUS_FAILURE;
           }
         }
@@ -1061,8 +1061,8 @@ SpelStatus cmmdc_hw_div_(
     switch (self->dtype) {
       case SPEL_DTYPE_FLOAT32:
         // Check environment variable at runtime to enable/disable hardware div
-        if (getenv("ENABLE_CMMDC_HW_DIV_FP32") != nullptr) {
-          return cmmdc_hw_div_fp32(self, other, self, 1.0f);
+        if (getenv("ENABLE_NDC_HW_DIV_FP32") != nullptr) {
+          return ndc_hw_div_fp32(self, other, self, 1.0f);
         } else {
           return SPEL_STATUS_NOT_IMPLEMENTED;
         }

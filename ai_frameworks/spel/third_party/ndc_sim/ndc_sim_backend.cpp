@@ -1,4 +1,4 @@
-/* CMMDC simulator backend implementation for SPEL framework
+/* NDC simulator backend implementation for SPEL framework
  * This file wraps the existing ndc functions to implement
  * the SpelBackendDescriptor interface.
  */
@@ -10,51 +10,51 @@
 #include <cstring>
 
 /* Logging state - initialized from environment variable */
-int cmmdc_sim_verbose = -1;
+int ndc_sim_verbose = -1;
 
 /* Initialization */
-static SpelStatus cmmdc_sim_init(void) {
-  cmmdc_sim_log_init();
-  CMMDC_SIM_LOG_FUNC();
+static SpelStatus ndc_sim_init(void) {
+  ndc_sim_log_init();
+  NDC_SIM_LOG_FUNC();
   NDCresult err = ndcInitPlatform();
   return (err == NDC_SUCCESS) ? SPEL_STATUS_SUCCESS : SPEL_STATUS_FAILURE;
 }
 
 /* Device operations implementation */
-static SpelStatus cmmdc_sim_device_count(int* count) {
-  CMMDC_SIM_LOG_FUNC();
+static SpelStatus ndc_sim_device_count(int* count) {
+  NDC_SIM_LOG_FUNC();
   int ndc_count = 0;
   if (NDCresult err = ndcGetDeviceCount(&ndc_count); err == NDC_SUCCESS) {
-    CMMDC_SIM_LOG("Got device_count=%d", ndc_count);
+    NDC_SIM_LOG("Got device_count=%d", ndc_count);
     *count = ndc_count;
     return SPEL_STATUS_SUCCESS;
   }
   return SPEL_STATUS_FAILURE;
 }
 
-static SpelStatus cmmdc_sim_set_device(int device_index) {
-  CMMDC_SIM_LOG("device_index=%d", device_index);
+static SpelStatus ndc_sim_set_device(int device_index) {
+  NDC_SIM_LOG("device_index=%d", device_index);
   NDCresult err = ndcSetCurrentDevice(device_index);
   return (err == NDC_SUCCESS) ? SPEL_STATUS_SUCCESS : SPEL_STATUS_FAILURE;
 }
 
-static SpelStatus cmmdc_sim_get_device(int* device_index) {
+static SpelStatus ndc_sim_get_device(int* device_index) {
   if (!device_index) {
     return SPEL_STATUS_FAILURE;
   }
   *device_index = ndcGetCurrentDevice();
-  CMMDC_SIM_LOG("device_index=%d", *device_index);
+  NDC_SIM_LOG("device_index=%d", *device_index);
   return SPEL_STATUS_SUCCESS;
 }
 
-static SpelStatus cmmdc_sim_get_device_properties(SpelDeviceProperties* prop) {
-  CMMDC_SIM_LOG_FUNC();
+static SpelStatus ndc_sim_get_device_properties(SpelDeviceProperties* prop) {
+  NDC_SIM_LOG_FUNC();
   if (!prop) {
     return SPEL_STATUS_FAILURE;
   }
 
-  // Fill in properties for CMMDC simulator
-  std::strncpy(prop->name, "CMMDC Simulator", sizeof(prop->name) - 1);
+  // Fill in properties for NDC simulator
+  std::strncpy(prop->name, "NDC Simulator", sizeof(prop->name) - 1);
   prop->name[sizeof(prop->name) - 1] = '\0';
 
   // Memory - use system memory info via ndcMemGetInfo
@@ -93,24 +93,24 @@ static SpelStatus cmmdc_sim_get_device_properties(SpelDeviceProperties* prop) {
 }
 
 /* Memory operations implementation */
-static SpelStatus cmmdc_sim_malloc(void** ptr, size_t nbytes) {
-  CMMDC_SIM_LOG("nbytes=%zu", nbytes);
+static SpelStatus ndc_sim_malloc(void** ptr, size_t nbytes) {
+  NDC_SIM_LOG("nbytes=%zu", nbytes);
   NDCresult err = ndcMemAlloc(ptr, nbytes);
   return (err == NDC_SUCCESS) ? SPEL_STATUS_SUCCESS : SPEL_STATUS_FAILURE;
 }
 
-static SpelStatus cmmdc_sim_free(void* ptr) {
-  CMMDC_SIM_LOG("ptr=%p", ptr);
+static SpelStatus ndc_sim_free(void* ptr) {
+  NDC_SIM_LOG("ptr=%p", ptr);
   NDCresult err = ndcMemFree(ptr);
   return (err == NDC_SUCCESS) ? SPEL_STATUS_SUCCESS : SPEL_STATUS_FAILURE;
 }
 
-static SpelStatus cmmdc_sim_memcpy(
+static SpelStatus ndc_sim_memcpy(
     void* dst,
     const void* src,
     size_t nbytes,
     SpelMemcpyKind direction) {
-  CMMDC_SIM_LOG(
+  NDC_SIM_LOG(
       "dst=%p, src=%p, nbytes=%zu, direction=%d", dst, src, nbytes, direction);
   // For the simulator, we use standard memcpy since memory is host-accessible
   (void)direction; // Direction is not used for host memory
@@ -118,20 +118,20 @@ static SpelStatus cmmdc_sim_memcpy(
   return SPEL_STATUS_SUCCESS;
 }
 
-static SpelStatus cmmdc_sim_memset(void* ptr, float value, int64_t count) {
-  CMMDC_SIM_LOG("ptr=%p, value=%f, count=%ld", ptr, value, (long)count);
+static SpelStatus ndc_sim_memset(void* ptr, float value, int64_t count) {
+  NDC_SIM_LOG("ptr=%p, value=%f, count=%ld", ptr, value, (long)count);
   // For the simulator, use standard memset for byte-level operations
   // Note: This only supports 32-bit float values as per the interface spec
   std::memset(ptr, static_cast<int>(value), static_cast<size_t>(count));
   return SPEL_STATUS_SUCCESS;
 }
 
-static SpelStatus cmmdc_sim_fill(
+static SpelStatus ndc_sim_fill(
     void* ptr,
     size_t num_elems,
     const void* scalar_value,
     SpelDtype dtype) {
-  CMMDC_SIM_LOG("ptr=%p, num_elems=%zu, dtype=%d", ptr, num_elems, dtype);
+  NDC_SIM_LOG("ptr=%p, num_elems=%zu, dtype=%d", ptr, num_elems, dtype);
   // Fill memory with scalar value based on dtype
   // For the simulator, we can directly write to host memory
   switch (dtype) {
@@ -221,52 +221,52 @@ static SpelStatus cmmdc_sim_fill(
   return SPEL_STATUS_SUCCESS;
 }
 
-/* Compute operations - all NOT IMPLEMENTED for cmmdc_sim (fallback to CPU) */
-static SpelStatus cmmdc_sim_matmul(
+/* Compute operations - all NOT IMPLEMENTED for ndc_sim (fallback to CPU) */
+static SpelStatus ndc_sim_matmul(
     const SpelTensorDesc* a,
     const SpelTensorDesc* b,
     SpelTensorDesc* out) {
-  CMMDC_SIM_LOG_FUNC();
+  NDC_SIM_LOG_FUNC();
   (void)a;
   (void)b;
   (void)out;
   return SPEL_STATUS_NOT_IMPLEMENTED;
 }
 
-static SpelStatus cmmdc_sim_add(
+static SpelStatus ndc_sim_add(
     const SpelTensorDesc* a,
     const SpelTensorDesc* b,
     SpelTensorDesc* out) {
-  CMMDC_SIM_LOG_FUNC();
+  NDC_SIM_LOG_FUNC();
   (void)a;
   (void)b;
   (void)out;
   return SPEL_STATUS_NOT_IMPLEMENTED;
 }
 
-static SpelStatus cmmdc_sim_mul(
+static SpelStatus ndc_sim_mul(
     const SpelTensorDesc* a,
     const SpelTensorDesc* b,
     SpelTensorDesc* out) {
-  CMMDC_SIM_LOG_FUNC();
+  NDC_SIM_LOG_FUNC();
   (void)a;
   (void)b;
   (void)out;
   return SPEL_STATUS_NOT_IMPLEMENTED;
 }
 
-extern SpelStatus cmmdc_sim_mm(
+extern SpelStatus ndc_sim_mm(
     const SpelTensorDesc* a,
     const SpelTensorDesc* b,
     SpelTensorDesc* out);
 
-static SpelStatus cmmdc_sim_mean(
+static SpelStatus ndc_sim_mean(
     const SpelTensorDesc* input,
     const int64_t* dims,
     int64_t ndims,
     int keepdim,
     SpelTensorDesc* out) {
-  CMMDC_SIM_LOG_FUNC();
+  NDC_SIM_LOG_FUNC();
   (void)input;
   (void)dims;
   (void)ndims;
@@ -275,12 +275,12 @@ static SpelStatus cmmdc_sim_mean(
   return SPEL_STATUS_NOT_IMPLEMENTED;
 }
 
-static SpelStatus cmmdc_sim_cat(
+static SpelStatus ndc_sim_cat(
     const SpelTensorDesc* const* inputs,
     int64_t num_inputs,
     int64_t dim,
     SpelTensorDesc* out) {
-  CMMDC_SIM_LOG_FUNC();
+  NDC_SIM_LOG_FUNC();
   (void)inputs;
   (void)num_inputs;
   (void)dim;
@@ -288,10 +288,10 @@ static SpelStatus cmmdc_sim_cat(
   return SPEL_STATUS_NOT_IMPLEMENTED;
 }
 
-static SpelStatus cmmdc_sim_div_(
+static SpelStatus ndc_sim_div_(
     SpelTensorDesc* self,
     const SpelTensorDesc* other) {
-  CMMDC_SIM_LOG_FUNC();
+  NDC_SIM_LOG_FUNC();
   (void)self;
   (void)other;
   return SPEL_STATUS_NOT_IMPLEMENTED;
@@ -299,42 +299,42 @@ static SpelStatus cmmdc_sim_div_(
 
 /* Backend descriptor */
 static SpelBackendDescriptor descriptor = {
-    .backend_name = "spel_cmmdc_sim",
+    .backend_name = "spel_ndc_sim",
     .version = 1,
 
-    .init = cmmdc_sim_init,
+    .init = ndc_sim_init,
     .shutdown = nullptr, // No shutdown needed
 
     .device_ops =
         {
-            .spel_device_count = cmmdc_sim_device_count,
-            .spel_set_device = cmmdc_sim_set_device,
-            .spel_get_device = cmmdc_sim_get_device,
-            .spel_get_device_properties = cmmdc_sim_get_device_properties,
+            .spel_device_count = ndc_sim_device_count,
+            .spel_set_device = ndc_sim_set_device,
+            .spel_get_device = ndc_sim_get_device,
+            .spel_get_device_properties = ndc_sim_get_device_properties,
         },
 
     .memory_ops =
         {
-            .spel_malloc = cmmdc_sim_malloc,
-            .spel_free = cmmdc_sim_free,
-            .spel_memcpy = cmmdc_sim_memcpy,
-            .spel_memset = cmmdc_sim_memset,
-            .spel_fill = cmmdc_sim_fill,
+            .spel_malloc = ndc_sim_malloc,
+            .spel_free = ndc_sim_free,
+            .spel_memcpy = ndc_sim_memcpy,
+            .spel_memset = ndc_sim_memset,
+            .spel_fill = ndc_sim_fill,
         },
 
     .compute_ops =
         {
-            .matmul = cmmdc_sim_matmul,
-            .add = cmmdc_sim_add,
-            .mul = cmmdc_sim_mul,
-            .mm = cmmdc_sim_mm,
-            .mean = cmmdc_sim_mean,
-            .cat = cmmdc_sim_cat,
-            .div_ = cmmdc_sim_div_,
+            .matmul = ndc_sim_matmul,
+            .add = ndc_sim_add,
+            .mul = ndc_sim_mul,
+            .mm = ndc_sim_mm,
+            .mean = ndc_sim_mean,
+            .cat = ndc_sim_cat,
+            .div_ = ndc_sim_div_,
         },
 };
 
 /* Backend descriptor getter - called by generated registration code
  * Must be the same name as the backend directory name
  */
-SPEL_EXPORT_BACKEND(cmmdc_sim)
+SPEL_EXPORT_BACKEND(ndc_sim)

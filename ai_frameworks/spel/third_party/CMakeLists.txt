@@ -9,21 +9,23 @@ file(GLOB BACKEND_DIRS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOUR
 set(BACKEND_NAMES "")
 
 foreach(backend_dir ${BACKEND_DIRS})
-  if(IS_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/${backend_dir})
+  # A backend is any subdirectory with its own CMakeLists.txt
+  if(IS_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/${backend_dir}
+     AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${backend_dir}/CMakeLists.txt)
 
     # Get backend name from subdirectory
     get_filename_component(BACKEND_NAME ${backend_dir} NAME)
     
-    message(STATUS "Checking backend: ${BACKEND_NAME}, CMMDC_BACKEND_TYPE=${CMMDC_BACKEND_TYPE}")
+    message(STATUS "Checking backend: ${BACKEND_NAME}, NDC_BACKEND_TYPE=${NDC_BACKEND_TYPE}")
     
-    # Filter based on CMMDC_BACKEND_TYPE
-    if(BACKEND_NAME STREQUAL "cmmdc_sim")
-      if (CMMDC_BACKEND_TYPE STREQUAL "sim")
+    # Filter based on NDC_BACKEND_TYPE
+    if(BACKEND_NAME STREQUAL "ndc_sim")
+      if (NDC_BACKEND_TYPE STREQUAL "sim")
         list(APPEND BACKEND_NAMES ${BACKEND_NAME})
         add_subdirectory(${backend_dir})
       endif()
-    elseif(BACKEND_NAME STREQUAL "cmmdc_hw")
-      if (CMMDC_BACKEND_TYPE STREQUAL "hw")
+    elseif(BACKEND_NAME STREQUAL "ndc_hw")
+      if (NDC_BACKEND_TYPE STREQUAL "hw")
         list(APPEND BACKEND_NAMES ${BACKEND_NAME})
         add_subdirectory(${backend_dir})
       endif()

@@ -16,7 +16,7 @@ class TestBackendRegistration(TestCase):
         """Test that device count is reported correctly."""
         # The openreg backend has 2 devices
         count = torch.spel.device_count()
-        self.assertEqual(count, 6)  # 4 cmmdc_sim devices + 2 openreg devices
+        self.assertEqual(count, 6)  # 4 ndc_sim devices + 2 openreg devices
 
     def test_get_set_device(self):
         """Test getting and setting current device."""
@@ -76,7 +76,7 @@ class TestBackendRegistration(TestCase):
         # This test verifies that the initialization happened without errors
         # by checking that basic operations work
         count = torch.spel.device_count()
-        self.assertEqual(count, 6)  # 4 cmmdc_sim devices + 2 openreg devices
+        self.assertEqual(count, 6)  # 4 ndc_sim devices + 2 openreg devices
 
         # Try a simple operation
         x = torch.randn(10, device="spel:0")

@@ -3,7 +3,7 @@
 #include "logging.h"
 
 NDCresult ndcMemAlloc(void** ptr, size_t size) {
-  CMMDC_SIM_LOG("Requested allocation of size=%zu", size);
+  NDC_SIM_LOG("Requested allocation of size=%zu", size);
   if (ptr == nullptr)
     return NDC_ERROR_UNKNOWN;
   void* data = nullptr;
@@ -12,12 +12,12 @@ NDCresult ndcMemAlloc(void** ptr, size_t size) {
     return NDC_ERROR_UNKNOWN;
   }
   *ptr = data;
-  CMMDC_SIM_LOG("Returned host ptr address=%p", data);
+  NDC_SIM_LOG("Returned host ptr address=%p", data);
   return NDC_SUCCESS;
 }
 
 NDCresult ndcMemFree(void* ptr) {
-  CMMDC_SIM_LOG("Free ptr at address=%p", ptr);
+  NDC_SIM_LOG("Free ptr at address=%p", ptr);
   if (ptr == nullptr)
     return NDC_SUCCESS;
   std::free(ptr);
@@ -25,6 +25,6 @@ NDCresult ndcMemFree(void* ptr) {
 }
 
 NDCresult ndcMemGetDevicePointer(void** dptr, void* hptr) {
-  CMMDC_SIM_LOG("Getting device pointer for hptr %p", hptr);
+  NDC_SIM_LOG("Getting device pointer for hptr %p", hptr);
   return NDC_SUCCESS;
 }

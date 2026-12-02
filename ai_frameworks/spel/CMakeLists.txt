@@ -9,8 +9,8 @@ include(CheckCXXCompilerFlag)
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
 
 # Backend type selection: sim or hw
-set(CMMDC_BACKEND_TYPE "sim" CACHE STRING "Backend type to build (sim or hw)")
-set_property(CACHE CMMDC_BACKEND_TYPE PROPERTY STRINGS "sim" "hw")
+set(NDC_BACKEND_TYPE "sim" CACHE STRING "Backend type to build (sim or hw)")
+set_property(CACHE NDC_BACKEND_TYPE PROPERTY STRINGS "sim" "hw")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_C_STANDARD 17)

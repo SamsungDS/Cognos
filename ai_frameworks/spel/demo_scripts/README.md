@@ -37,7 +37,7 @@ Sample output:
 ```
 Index    Backend
 ------------------------------
-0        spel_cmmdc_sim
+0        spel_ndc_sim
 ```
 
 **Run on the default SPEL device (index 0):**
@@ -47,12 +47,12 @@ python run_qwen3.py --device spel
 
 **Run on a specific named SPEL backend:**
 ```bash
-python run_qwen3.py --device spel --backend spel_cmmdc_sim
+python run_qwen3.py --device spel --backend spel_ndc_sim
 ```
 
-**Run the demo scripts on the cmmdc_hw backend:**
+**Run the demo scripts on the ndc_hw backend:**
 ```bash
-TORCH_CPP_LOG_LEVEL=INFO ENABLE_CMMDC_HW_MM_FP32=1 python run_qwen3.py --device spel --backend spel_cmmdc_hw
+TORCH_CPP_LOG_LEVEL=INFO ENABLE_NDC_HW_MM_FP32=1 python run_qwen3.py --device spel --backend spel_ndc_hw
 ```
 
 

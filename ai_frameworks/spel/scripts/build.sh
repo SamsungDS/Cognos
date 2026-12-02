@@ -13,7 +13,8 @@ TESTS_DIR="$PROJECT_ROOT/tests"
 VENV_DIR=/usr/local/svk/spel/venv
 
 # Default build options
-CMAKE_OPTIONS=("-DCMMDC_BACKEND_TYPE=sim")
+CMAKE_OPTIONS=()
+NDC_BACKEND_TYPE=sim
 BUILD_RELEASE=false
 RUN_TESTS=false
 RUN_DEMO=false
@@ -39,7 +40,7 @@ help()
     echo "  Run the Qwen3-0.6B demo script on the spel device."
     echo "  Optionally specify a SPEL backend name (e.g. openreg). Omit to use the default spel device."
     echo "-w | --hw"
-    echo "  Build with cmmdc_hw backend instead of cmmdc_sim (default)."
+    echo "  Build with ndc_hw backend instead of ndc_sim (default)."
     echo "-h | --help"
     echo "  Print this help."
     exit "$EXIT_CODE"
@@ -70,7 +71,7 @@ parse_options()
         fi
         ;;
         -w|--hw)
-        CMAKE_OPTIONS=("-DCMMDC_BACKEND_TYPE=hw")
+        NDC_BACKEND_TYPE=hw
         shift
         ;;
         -h|--help)
@@ -245,6 +246,8 @@ build_deb() {
 }
 
 parse_options "$@"
+# Add the backend type after parsing so -w doesn't drop other options (e.g. -t)
+CMAKE_OPTIONS+=("-DNDC_BACKEND_TYPE=$NDC_BACKEND_TYPE")
 get_os_version
 get_git_version
 activate_venv

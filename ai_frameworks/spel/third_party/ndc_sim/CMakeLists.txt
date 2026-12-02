@@ -9,7 +9,7 @@ else()
     option(USE_TEST "Build and run unit tests" ON)
 endif()
 
-set(LIBRARY_NAME cmmdc_sim)
+set(LIBRARY_NAME ndc_sim)
 set(CMAKE_CXX_VISIBILITY_PRESET default)
 set(CMAKE_BUILD_WITH_INSTALL_RPATH False)
 set(CMAKE_BUILD_TYPE "")
@@ -18,7 +18,7 @@ add_library(${LIBRARY_NAME} SHARED
             ${CMAKE_CURRENT_SOURCE_DIR}/csrc/device.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/csrc/memory.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/csrc/compute.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/cmmdc_sim_backend.cpp)
+            ${CMAKE_CURRENT_SOURCE_DIR}/ndc_sim_backend.cpp)
 
 target_include_directories(${LIBRARY_NAME} PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}

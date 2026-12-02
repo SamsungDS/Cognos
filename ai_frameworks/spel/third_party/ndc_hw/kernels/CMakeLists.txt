@@ -55,9 +55,9 @@ foreach(kernel_source ${KERNEL_SOURCES})
     # Link libraries
     target_link_libraries(${exec_name} PRIVATE ${COMMON_LINK_LIBRARIES})
     
-    # Install the executable beside libcmmdc_hw.so so the backend can locate it
-    # at runtime via dladdr (see cmmdc_hw_backend.cpp).
+    # Install the executable beside libndc_hw.so so the backend can locate it
+    # at runtime via dladdr (see ndc_hw_backend.cpp).
     install(TARGETS ${exec_name}
-        RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmmdc_kernels
+        RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/ndc_kernels
     )
 endforeach()

@@ -12,7 +12,7 @@ integration test:
      - build
   variables:
     IMAGE_TAG: $CI_REGISTRY_IMAGE:${DOCKERFILE_NAME}-$DOCKER_BRANCH_NAME
-    BUILD_COMMAND: ./scripts/build.sh -d spel_cmmdc_sim
+    BUILD_COMMAND: ./scripts/build.sh -d spel_ndc_sim
   needs:
     - build docker
   parallel:

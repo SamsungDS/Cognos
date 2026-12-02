@@ -879,9 +879,9 @@ class TestComputeOps(TestCase):
     backend = "spel"
     backend_mapping = torch.spel.get_backend_mapping()
 
-    # Get device indices for spel_cmmdc_sim backend from the mapping
-    cmmdc_sim_devices = [idx for idx, name in backend_mapping.items() if name == "spel_cmmdc_sim"]
-    device_0 = cmmdc_sim_devices[0] if len(cmmdc_sim_devices) > 0 else None
+    # Get device indices for spel_ndc_sim backend from the mapping
+    ndc_sim_devices = [idx for idx, name in backend_mapping.items() if name == "spel_ndc_sim"]
+    device_0 = ndc_sim_devices[0] if len(ndc_sim_devices) > 0 else None
 
     def test_mm_out(self):
         """Test mm.out with device, shape, and dtype checks"""

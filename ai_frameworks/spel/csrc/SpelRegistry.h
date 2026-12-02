@@ -53,7 +53,7 @@ using Callback = std::function<void()>;
  *
  * Example usage:
  * @code
- * registry.register_backend("cmmdc", &cmmdc_descriptor);
+ * registry.register_backend("ndc", &ndc_descriptor);
  *
  * registry.initialize_backends();
  *

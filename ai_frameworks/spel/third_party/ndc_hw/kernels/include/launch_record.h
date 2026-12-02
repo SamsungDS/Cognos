@@ -9,11 +9,11 @@
  * so host launch overhead is never folded into the measured device span.
  *
  * Shared verbatim between the cross-compiled kernel (gemm_fp32.c) and the host
- * backend (cmmdc_hw compute.cpp) so both agree on the byte layout in CXL/DAX.
+ * backend (ndc_hw compute.cpp) so both agree on the byte layout in CXL/DAX.
  */
 
-#ifndef CMMDC_LAUNCH_RECORD_H
-#define CMMDC_LAUNCH_RECORD_H
+#ifndef NDC_LAUNCH_RECORD_H
+#define NDC_LAUNCH_RECORD_H
 
 #include <stdint.h>
 
@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-struct CmmdcLaunchRecord {
+struct NdcLaunchRecord {
   uint64_t kernel_id; // monotonic submission index that owns this slot
   int32_t completed; // 0 until the kernel finishes writing this record
   int32_t _pad; // explicit padding so the layout is identical host/device
@@ -33,4 +33,4 @@ struct CmmdcLaunchRecord {
 }
 #endif
 
-#endif // CMMDC_LAUNCH_RECORD_H
+#endif // NDC_LAUNCH_RECORD_H

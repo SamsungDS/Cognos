@@ -36,7 +36,7 @@ struct GEMMArgs {
   int32_t b_stride0; // stride[0] of B (for layout detection)
   int32_t b_stride1; // stride[1] of B (for layout detection)
 
-  // Profiler launch-record (CmmdcLaunchRecord) device address. 0 when
+  // Profiler launch-record (NdcLaunchRecord) device address. 0 when
   // profiling is disabled — the kernel must skip timestamp capture then.
   uint64_t record_d;
 };

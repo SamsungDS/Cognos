@@ -9,7 +9,7 @@ else()
     option(USE_TEST "Build and run unit tests" ON)
 endif()
 
-set(LIBRARY_NAME cmmdc_hw)
+set(LIBRARY_NAME ndc_hw)
 set(CMAKE_CXX_VISIBILITY_PRESET default)
 set(CMAKE_BUILD_WITH_INSTALL_RPATH False)
 set(CMAKE_BUILD_TYPE "")
@@ -19,7 +19,7 @@ set(NDC_API_PATH "${CMAKE_CURRENT_SOURCE_DIR}/ndc-api" CACHE PATH "Path to NDC A
 
 add_library(${LIBRARY_NAME} SHARED
             ${CMAKE_CURRENT_SOURCE_DIR}/csrc/compute.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/cmmdc_hw_backend.cpp)
+            ${CMAKE_CURRENT_SOURCE_DIR}/ndc_hw_backend.cpp)
 
 target_include_directories(${LIBRARY_NAME} PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -44,7 +44,7 @@ install(FILES "${NDC_API_PATH}/build/libndc.so"
         DESTINATION ${CMAKE_INSTALL_LIBDIR})
 
 # rpath for NDC library:
-#   INSTALL_RPATH $ORIGIN  -> installed libcmmdc_hw.so finds bundled libndc.so beside it
+#   INSTALL_RPATH $ORIGIN  -> installed libndc_hw.so finds bundled libndc.so beside it
 #   BUILD_RPATH  ndc build -> dev/pre-install build still links against the original libndc.so
 set_target_properties(${LIBRARY_NAME} PROPERTIES
     INSTALL_RPATH "$ORIGIN"

@@ -1,8 +1,8 @@
 /* ============================================================================
- * Compute Operations for CMMDC Simulator Backend
+ * Compute Operations for NDC Simulator Backend
  *
  * This file demonstrates how to implement compute operations for the
- * CMMDC simulator backend. Since the simulator uses host-accessible memory,
+ * NDC simulator backend. Since the simulator uses host-accessible memory,
  * we can directly access tensor data for computation.
  *
  * For testing purposes, this implementation:
@@ -44,18 +44,18 @@ typedef struct mm_kernel_args {
 } mm_kernel_args;
 
 NDCresult ndcGetFunc(NDCmodule mod, const char* fname, NDCfunction* func) {
-  CMMDC_SIM_LOG("Retrieving NDCfunction");
+  NDC_SIM_LOG("Retrieving NDCfunction");
 
   return NDC_SUCCESS;
 }
 
 NDCresult ndcLaunchFunc(NDCfunction func, void* args) {
-  CMMDC_SIM_LOG("Launching function");
+  NDC_SIM_LOG("Launching function");
   return NDC_SUCCESS;
 }
 
 void ndcMemFlushCpuCache(const void* hptr, size_t size) {
-  CMMDC_SIM_LOG("Flushing CPU cache for size %zu", size);
+  NDC_SIM_LOG("Flushing CPU cache for size %zu", size);
 }
 
 // ============================================================================
@@ -141,7 +141,7 @@ static const char* dtype_to_string(SpelDtype dtype) {
  * @param out Output tensor C with shape [M, N]
  * @return SPEL_STATUS_SUCCESS on success, error code otherwise
  */
-static SpelStatus cmmdc_sim_mm_float32(
+static SpelStatus ndc_sim_mm_float32(
     const SpelTensorDesc* a,
     const SpelTensorDesc* b,
     SpelTensorDesc* out) {
@@ -219,12 +219,12 @@ static SpelStatus cmmdc_sim_mm_float32(
  * @param out Output tensor C with shape [M, N]
  * @return SPEL_STATUS_SUCCESS on success, error code otherwise
  */
-SpelStatus cmmdc_sim_mm(
+SpelStatus ndc_sim_mm(
     const SpelTensorDesc* a,
     const SpelTensorDesc* b,
     SpelTensorDesc* out) {
-  CMMDC_SIM_LOG("Starting 2d matmul on cmmdc_sim");
-  CMMDC_SIM_LOG(
+  NDC_SIM_LOG("Starting 2d matmul on ndc_sim");
+  NDC_SIM_LOG(
       "a: shape=[%ld,%ld], strides=[%ld,%ld], data=%p, dtype=%s\n"
       "b: shape=[%ld,%ld], strides=[%ld,%ld], data=%p, dtype=%s\n"
       "out: shape=[%ld,%ld], strides=[%ld,%ld], data=%p, dtype=%s",
@@ -262,12 +262,12 @@ SpelStatus cmmdc_sim_mm(
   }
 
   // Allocate kernel_args
-  CMMDC_SIM_LOG("Allocating kernel args");
+  NDC_SIM_LOG("Allocating kernel args");
   mm_kernel_args* args_h;
   ndcMemAlloc((void**)&args_h, sizeof(mm_kernel_args));
 
   // Populate kernel_args
-  CMMDC_SIM_LOG("Retrieving device pointers for tensors");
+  NDC_SIM_LOG("Retrieving device pointers for tensors");
   ndcMemGetDevicePointer((void**)&args_h->a_arr_d, a->data);
   ndcMemGetDevicePointer((void**)&args_h->b_arr_d, b->data);
   ndcMemGetDevicePointer((void**)&args_h->c_arr_d, out->data);
@@ -283,7 +283,7 @@ SpelStatus cmmdc_sim_mm(
   args_h->trans_a = 0;
   args_h->trans_b = 0;
 
-  CMMDC_SIM_LOG("Retrieving device pointer for kernel_args");
+  NDC_SIM_LOG("Retrieving device pointer for kernel_args");
   int64_t args_d;
   ndcMemGetDevicePointer((void**)&args_d, args_h);
   ndcMemFlushCpuCache(args_h, sizeof(mm_kernel_args));
@@ -297,7 +297,7 @@ SpelStatus cmmdc_sim_mm(
       ndcGetFunc(mod, "gemm", &func);
       ndcLaunchFunc(func, (void*)args_d);
       // For now, run CPU implementation of mm
-      return cmmdc_sim_mm_float32(a, b, out);
+      return ndc_sim_mm_float32(a, b, out);
 
     case SPEL_DTYPE_FLOAT16:
     case SPEL_DTYPE_BFLOAT16:

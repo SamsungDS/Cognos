@@ -289,7 +289,7 @@ class TestProfilerBackendKernel(TestCase):
     This is the Step 7 end-to-end check of deferred device timing. The
     ``spel::mm`` row is emitted by RECORD_FUNCTION around the backend compute
     call (csrc/aten/SpelComputeOps.cpp); its Self SPEL column is resolved from
-    backend ``SpelProfilerOps`` (cmmdc_sim host clock / cmmdc_hw device ring),
+    backend ``SpelProfilerOps`` (ndc_sim host clock / ndc_hw device ring),
     while its Self CPU column is the host wall-clock of the whole launch. Device
     body < CPU span is the property the old D1 record-time sampling violated.
     """
@@ -297,17 +297,17 @@ class TestProfilerBackendKernel(TestCase):
     backend = "spel"
     backend_mapping = torch.spel.get_backend_mapping()
 
-    cmmdc_sim_devices = [idx for idx, name in backend_mapping.items() if name == "spel_cmmdc_sim"]
-    cmmdc_hw_devices = [idx for idx, name in backend_mapping.items() if name == "spel_cmmdc_hw"]
-    sim_device_0 = cmmdc_sim_devices[0] if cmmdc_sim_devices else None
-    hw_device_0 = cmmdc_hw_devices[0] if cmmdc_hw_devices else None
+    ndc_sim_devices = [idx for idx, name in backend_mapping.items() if name == "spel_ndc_sim"]
+    ndc_hw_devices = [idx for idx, name in backend_mapping.items() if name == "spel_ndc_hw"]
+    sim_device_0 = ndc_sim_devices[0] if ndc_sim_devices else None
+    hw_device_0 = ndc_hw_devices[0] if ndc_hw_devices else None
 
     def _assert_spel_mm_device_timing(self, global_idx, strict_less=True):
         """Profile two mm calls on the given global device and assert the
         spel::mm row has a positive device body bounded by its CPU span.
 
         ``strict_less`` requires device body < CPU span (true launch overhead,
-        cmmdc_hw). For the inline cmmdc_sim mock the kernel runs on the host
+        ndc_hw). For the inline ndc_sim mock the kernel runs on the host
         thread and its timestamps are sampled at the same RECORD_FUNCTION
         boundaries as the CPU timer, so the device span equals the CPU span up
         to clock granularity — only ``<=`` is guaranteed there."""
@@ -368,21 +368,21 @@ class TestProfilerBackendKernel(TestCase):
             )
 
     @skipIfTorchDynamo()
-    def test_spel_mm_device_timing_cmmdc_sim(self):
-        """cmmdc_sim (inline mock) resolves a positive device body <= CPU span."""
+    def test_spel_mm_device_timing_ndc_sim(self):
+        """ndc_sim (inline mock) resolves a positive device body <= CPU span."""
         if self.sim_device_0 is None:
-            self.skipTest("No spel_cmmdc_sim devices available")
+            self.skipTest("No spel_ndc_sim devices available")
         self._assert_spel_mm_device_timing(self.sim_device_0, strict_less=False)
 
     @skipIfTorchDynamo()
-    def test_spel_mm_device_timing_cmmdc_hw(self):
-        """cmmdc_hw real kernel-over-CXL ring (gated on ENABLE_CMMDC_HW_MM_FP32)."""
+    def test_spel_mm_device_timing_ndc_hw(self):
+        """ndc_hw real kernel-over-CXL ring (gated on ENABLE_NDC_HW_MM_FP32)."""
         import os
 
         if self.hw_device_0 is None:
-            self.skipTest("No spel_cmmdc_hw devices available")
-        if os.environ.get("ENABLE_CMMDC_HW_MM_FP32") is None:
-            self.skipTest("ENABLE_CMMDC_HW_MM_FP32 not set; cmmdc_hw mm disabled")
+            self.skipTest("No spel_ndc_hw devices available")
+        if os.environ.get("ENABLE_NDC_HW_MM_FP32") is None:
+            self.skipTest("ENABLE_NDC_HW_MM_FP32 not set; ndc_hw mm disabled")
         self._assert_spel_mm_device_timing(self.hw_device_0, strict_less=True)
 
 
@@ -702,7 +702,7 @@ class TestProfilingToggle(TestCase):
 
     backend = "spel"
     backend_mapping = torch.spel.get_backend_mapping()
-    cmmdc_sim_devices = [idx for idx, name in backend_mapping.items() if name == "spel_cmmdc_sim"]
+    ndc_sim_devices = [idx for idx, name in backend_mapping.items() if name == "spel_ndc_sim"]
 
     @skipIfTorchDynamo()
     def test_set_profiling_enabled_toggle(self):
@@ -734,17 +734,17 @@ class TestProfilingToggle(TestCase):
         self.assertEqual(torch.spel.copy_stats()["h2d_count"], 1)
 
     @skipIfTorchDynamo()
-    def test_cmmdc_sim_backend_present_for_device_timing(self):
-        """Sanity guard: the cmmdc_sim profiler-capable backend is built in.
+    def test_ndc_sim_backend_present_for_device_timing(self):
+        """Sanity guard: the ndc_sim profiler-capable backend is built in.
 
-        TestProfilerBackendKernel.test_spel_mm_device_timing_cmmdc_sim covers the
+        TestProfilerBackendKernel.test_spel_mm_device_timing_ndc_sim covers the
         spel.cpp ``supported`` / route-to-backend timing path, but silently skips
-        when no cmmdc_sim device exists. This asserts the backend is present so
+        when no ndc_sim device exists. This asserts the backend is present so
         that coverage path is actually exercised in this build.
         """
         self.assertTrue(
-            self.cmmdc_sim_devices,
-            "spel_cmmdc_sim backend missing; profiler real-backend path uncovered",
+            self.ndc_sim_devices,
+            "spel_ndc_sim backend missing; profiler real-backend path uncovered",
         )
 
 
