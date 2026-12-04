@@ -105,10 +105,18 @@ _RAW: Dict[str, str] = {
                         "in Bottleneck Analysis",
     "output throughput": "Δsglang_generation_tokens_total ÷ Δtime_sec over the WHOLE "
                          "selected window  [tok/s] — run average including idle time",
+    # The filter is on the throughput itself (common_kpis._active_values,
+    # amoprof.py's `_vals > 0`).  These notes said num_running_reqs > 0, which
+    # also keeps samples where requests were queued or prefilling but nothing
+    # was generated: 82 samples, 2,120.9 / 2,093.3, not the 72-sample
+    # 2,415.4 / 2,430.4 shown.
     "throughput mean": "mean(sglang_gen_throughput) over samples with "
-                       "sglang_num_running_reqs > 0  [tok/s]",
+                       "sglang_gen_throughput > 0 (generation-active)  [tok/s]  "
+                       "(fallback: summary gen_tp_active_mean, else "
+                       "Δgeneration_tokens_total ÷ Δtime_sec)",
     "throughput p50": "median(sglang_gen_throughput) over samples with "
-                      "sglang_num_running_reqs > 0  [tok/s]",
+                      "sglang_gen_throughput > 0 (generation-active)  [tok/s]  "
+                      "(fallback: summary gen_tp_active_p50, else the mean)",
     "peak throughput": "max(sglang_gen_throughput)  [tok/s]  "
                        "(fallback: Δsglang_generation_tokens_total ÷ Δtime_sec)",
     "input tps": "bench prompt_tokens ÷ bench elapsed_s  [tok/s]",
