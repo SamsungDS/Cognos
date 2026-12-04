@@ -13717,6 +13717,41 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
         _qd_exact_src = str((_qd_sum or {}).get("qd_source", ""))
         _lu = [v for v in (_l35s.get("l35_io_util_pct") or []) if v == v]
 
+        def _qd_fmt(v: float) -> str:
+            """A depth at the mean's precision: 0.5748 is "0.57", not "1"."""
+            v = float(v or 0.0)
+            return f"{v:,.0f}" if (v >= 10 or v.is_integer()) else f"{v:,.2f}"
+
+        # A remote tier's queue depth comes from that node.  The blktrace
+        # summary, its device fallback and nvme_driver_timeseries.csv all
+        # describe the disk of the host amoprof ran on -- the GPU node -- so
+        # on an L3.5 run they are not the tier's figure.  A tile titled "L3.5
+        # node storage queue depth" once showed the GPU node's nvme1n1
+        # avgqu_sz (0.03 mean / 1 peak) while the memory node had reported no
+        # queue depth at all.  Only l35_* series read from the memory node's
+        # own file (l35_storage_timeseries.csv) count; anything else is named
+        # as the GPU node's and left out of the headline.
+        _qd_remote = (_TIER == "L3.5")
+        _qd_node_ok = not (_qd_remote and _l35s_local_src)
+        _qd_local_note = ""
+        if _qd_remote:
+            _loc_txt = []
+            if _qd_exact_max > 0:
+                _loc_txt.append(f"{_qd_exact_mean:,.2f} mean / {_qd_fmt(_qd_exact_max)} peak "
+                                f"({_qd_exact_src or 'queue-depth summary'})")
+            else:
+                for _lc in ("avgqu_sz", "inflight", "queue_depth", "aqu_sz"):
+                    _st_l = nvme_ts.get(_lc) or {}
+                    if _safe_float(_st_l.get("max", 0)) > 0:
+                        _loc_txt.append(f"{_safe_float(_st_l.get('mean', 0)):,.2f} mean / "
+                                        f"{_qd_fmt(_safe_float(_st_l.get('max', 0)))} peak ({_lc})")
+                        break
+            if _loc_txt:
+                _qd_local_note = (" The GPU node's own NVMe read " + _loc_txt[0]
+                                  + " — that is the disk of the host amoprof ran on, not "
+                                  "the L3.5 tier, so it is not reported here.")
+            _qd_exact_max = _qd_exact_mean = 0.0
+
         # Candidate sources, best first. The local-device fetch writes
         # avgqu_sz / qd_peak / inflight into nvme_driver_timeseries.csv
         # unprefixed; only when l35_storage_timeseries.csv is absent do those
@@ -13726,8 +13761,10 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
         _qd_ser_name = ""
         for _cand in ("l35_avgqu_sz", "avgqu_sz", "l35_bt_qd_mean",
                       "inflight", "queue_depth", "aqu_sz"):
+            if _qd_remote and (not _qd_node_ok or not _cand.startswith("l35_")):
+                continue            # GPU-node series: not the remote tier's
             _vals = [v for v in (_l35s.get(_cand) or []) if v == v]
-            if not _vals:
+            if not _vals and not _qd_remote:
                 _st = nvme_ts.get(_cand) or {}
                 _mx = _safe_float(_st.get("max", 0))
                 _vals = [_mx] if _mx > 0 else []
@@ -13883,7 +13920,7 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
                       f"reporting the sampled gauge")
                 _l35_hw_tiles += kpi_card(
                     f"{_TIER_NODE} storage queue depth",
-                    f"{_other_mean:,.2f} mean / {_other_peak:,.0f} peak",
+                    f"{_other_mean:,.2f} mean / {_qd_fmt(_other_peak)} peak",
                     (f"sampled in-flight gauge"
                      + (f" ({_nvme_qd_label.replace('L3 queue depth', '').strip(' ()')})"
                         if "(" in _nvme_qd_label else "")
@@ -13897,11 +13934,15 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
             else:
                 _l35_hw_tiles += kpi_card(
                     f"{_TIER_NODE} storage queue depth",
-                    f"{_qd_exact_mean:,.2f} mean / {_qd_exact_max:,.0f} peak",
+                    f"{_qd_exact_mean:,.2f} mean / {_qd_fmt(_qd_exact_max)} peak",
                     (f"{_src_txt} \u00b7 the pressure signal on NVMe"
+                     # Only an exact blktrace headline leaves the device series
+                     # unused; the advisory fallback IS that series, and the
+                     # note once said of the shown value that it was not used.
                      + (f" \u00b7 {_qd_ser_name} read {max(_qd_ser):.4f} peak over "
                         f"the same window and is not used here"
-                        if _qd_ser and max(_qd_ser) >= 0 else "")
+                        if (_qd_ser and max(_qd_ser) >= 0
+                            and _src_txt.startswith("exact")) else "")
                      + _check + _util_note))
         elif _qd_ser and max(_qd_ser) > 0:
             # Precision scaled to the value. One decimal turned every
@@ -13935,7 +13976,17 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
                 ("no queue-depth counter was published for this window "
                  "(avgqu_sz, inflight, or blktrace Q\u2192C). Device bandwidth "
                  "is measured, so this is a gap in telemetry, not an idle "
-                 "device" + _util_note))
+                 "device" + _util_note + _qd_local_note))
+        elif _qd_remote and has_l35:
+            # The memory node published no storage telemetry for this window.
+            # Only for a deployment that HAS an L3.5 tier: an L1 + L2 run
+            # must not grow an L3.5 tile.
+            _l35_hw_tiles += kpi_card(
+                f"{_TIER_NODE} storage queue depth",
+                "not collected",
+                ("the memory node published no queue-depth counter for this "
+                 "window (l35_avgqu_sz from --l35-storage-instance, or its "
+                 "blktrace)." + _qd_local_note))
     except Exception as _qde:
         # combined.py has no module-level logger; print, like the other
         # diagnostics in this module, rather than raising inside a handler.
