@@ -221,6 +221,18 @@ def main() -> int:
 
         print("\nA raw tile never vanishes silently for a configured tier")
         _nodram = _make_run(tmp / "nodram", with_dram=False)
+        # No L2 capacity source at all: no hicache_host_total_tokens gauge and
+        # no --hicache-ratio.  With either one the pool IS known -- the
+        # residency tile reads the timeseries gauge, as the utilization tile
+        # beside it does -- so "not collected" would be the wrong answer.
+        _ts = _nodram / "sglang_timeseries.csv"
+        _lines = _ts.read_text().splitlines()
+        _drop = _lines[0].split(",").index("sglang_hicache_host_total_tokens")
+        _ts.write_text("\n".join(",".join(c for k, c in enumerate(l.split(",")) if k != _drop)
+                                 for l in _lines) + "\n")
+        _sd = json.loads((_nodram / "setup_details.json").read_text())
+        _sd["Launch command"] = _sd["Launch command"].replace(" --hicache-ratio 2", "")
+        (_nodram / "setup_details.json").write_text(json.dumps(_sd))
         _tl5 = _tiles(build_executive_summary_html(_nodram, run_label="t5"))
         _check("the host DRAM tile renders without DRAM data",
                "L2 host DRAM used — raw (physical)" in _tl5, True)

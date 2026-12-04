@@ -331,6 +331,15 @@ def validate_html(html: str, label: str) -> Result:
                     "CHARTS HBM composition bands sum to device capacity",
                     f"{' + '.join(f'{b:g}' for b in bands)} = {sum(bands):.1f} GB vs {dev:g} GB")
 
+    # Sizes are decimal (KB = 1e3, MB = 1e6, GB = 1e9) and a formula note must
+    # say the divisor the value was computed with.  "L2 KV residency (est.)
+    # 21.4 GB / 40 GB" carried "÷ 1024³ [GB]"; recomputed by the note it is
+    # 19.95 / 37.30 GiB.
+    _bin_notes = sorted({m_.group(0)[:90] for m_ in re.finditer(
+        r"÷ 1024(?:³| ·|\s)[^\[\]]{0,80}\[(?:KB|MB|GB)(?:/s|/GPU)?\]", _text(unesc))})
+    r.check(not _bin_notes, "TILES formula notes state the decimal divisor the value uses",
+            "; ".join(_bin_notes[:3]))
+
     # Token_Reuse_Density is one figure report-wide.  The Executive and End
     # Report once printed 256,407 and 439,552 for one run, from different KV
     # sizes and different computed-prompt counters.

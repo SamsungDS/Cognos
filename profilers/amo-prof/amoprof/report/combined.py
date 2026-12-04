@@ -6130,11 +6130,21 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
         l2_dram_capacity_source = l2_dram_capacity_via_ratio
 
     try:
+        # The summary first; else the gauges in the timeseries -- the ones the
+        # "L2 KV utilization" tile beside this reads.  Without the fallback a
+        # run whose summary lacked them sized L2 by the host's whole DRAM and
+        # read "0% full" beside a 51% utilization of the same pool.
+        def _l2_ts(_name, _stat):
+            return _safe_float(_ts_col(sglang_ts, _name).get(_stat, 0), 0)
+        _l2_used_tok_in = (_safe_float(_pick(sglang, [
+            "hicache_host_used_tokens", "sglang_hicache_host_used_tokens"], 0), 0)
+            or _l2_ts("hicache_host_used_tokens", "mean"))
+        _l2_total_tok_in = (_safe_float(_pick(sglang, [
+            "hicache_host_total_tokens", "sglang_hicache_host_total_tokens"], 0), 0)
+            or _l2_ts("hicache_host_total_tokens", "max"))
         _l2res = _k_resolve_l2(
-            hicache_used_tokens=_safe_float(_pick(sglang, [
-                "hicache_host_used_tokens", "sglang_hicache_host_used_tokens"], 0), 0),
-            hicache_total_tokens=_safe_float(_pick(sglang, [
-                "hicache_host_total_tokens", "sglang_hicache_host_total_tokens"], 0), 0),
+            hicache_used_tokens=_l2_used_tok_in,
+            hicache_total_tokens=_l2_total_tok_in,
             kv_bytes_per_token_kb=_safe_float(kv_bytes_tok_kb, 0),
             hicache_total_gb=_safe_float(hicache_total_gb, 0),
             # The resolver's --hicache-ratio branch was unreachable from here:
@@ -6145,6 +6155,7 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
                 "HiCache ratio", "hicache_ratio", "hi_cache_ratio", default=0.0),
             kv_pool_tokens=_safe_float(_pick(sglang, [
                 "max_total_num_tokens", "sglang_max_total_num_tokens"], 0), 0)
+                or _l2_ts("max_total_num_tokens", "max")
                 or _safe_float(_pick(setup, ["max_total_num_tokens"], 0), 0),
             host_dram_total_gb=0.0)
         if _l2res.get("used_gb", 0) > 0:
