@@ -331,6 +331,16 @@ def validate_html(html: str, label: str) -> Result:
                     "CHARTS HBM composition bands sum to device capacity",
                     f"{' + '.join(f'{b:g}' for b in bands)} = {sum(bands):.1f} GB vs {dev:g} GB")
 
+    # Token_Reuse_Density is one figure report-wide.  The Executive and End
+    # Report once printed 256,407 and 439,552 for one run, from different KV
+    # sizes and different computed-prompt counters.
+    _trd_vals = sorted({float(x.replace(",", "")) for x in re.findall(
+        r"Token_Reuse_Density:?\s+([\d,]{2,})", _text(unesc), re.I)})
+    if len(_trd_vals) >= 2:
+        r.check(_trd_vals[-1] - _trd_vals[0] <= max(1.0, 0.005 * _trd_vals[-1]),
+                "CROSSTAB Token_Reuse_Density is one value report-wide",
+                ", ".join(f"{v:,.0f}" for v in _trd_vals))
+
     # KV movement cannot exceed what it moves: backups are of KV already
     # computed, prefetch serves reused prompt tokens.  A TP=8 run printed
     # 735.7% and 201.2% -- per-rank counters added up eight times.

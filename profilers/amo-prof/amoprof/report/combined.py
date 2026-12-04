@@ -1601,6 +1601,7 @@ try:
         window_counter_series as _k_window_counter_series,
         summarise_rank_rules as _k_summarise_rank_rules,
         token_reuse_density as _k_token_reuse_density,
+        token_reuse_inputs as _k_token_reuse_inputs,
         gb_from_bytes as _k_gb_from_bytes, kb_from_bytes as _k_kb_from_bytes,
         collector_gb as _k_collector_gb,
         gb_from_mib as _k_gb_from_mib, gb_from_kib as _k_gb_from_kib,
@@ -1636,6 +1637,7 @@ except Exception:  # pragma: no cover - standalone/bundled execution
         window_counter_series as _k_window_counter_series,
         summarise_rank_rules as _k_summarise_rank_rules,
         token_reuse_density as _k_token_reuse_density,
+        token_reuse_inputs as _k_token_reuse_inputs,
         gb_from_bytes as _k_gb_from_bytes, kb_from_bytes as _k_kb_from_bytes,
         collector_gb as _k_collector_gb,
         gb_from_mib as _k_gb_from_mib, gb_from_kib as _k_gb_from_kib,
@@ -6932,6 +6934,31 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
                 f"({_v_d:,.0f}) — sglang_generation_tokens_total is not "
                 f"exported here; this counter reads below the output token "
                 f"count, so decode is a lower bound")
+    # One definition report-wide (metric_kernels.token_reuse_inputs): the
+    # realtime counters, the same family as Token_Reuse_Density's numerator
+    # and the End Report's figure.  Δprompt − Δcached above (per-request
+    # counters, counted at completion) is the fallback for an engine that does
+    # not export realtime_tokens_total{mode=prefill_compute}; mixing the two
+    # families printed 5,954,727 and 4,866,812 reused tokens/GB for one run.
+    _kvg_tri: dict = {}
+    try:
+        import csv as _csv_kvg
+        _kvg_csv = _first_existing(raw_dir, ["sglang_timeseries.csv"])
+        if _kvg_csv:
+            with open(_kvg_csv, encoding="utf-8", errors="replace", newline="") as _fh_kvg:
+                _kvg_tri = _k_token_reuse_inputs(list(_csv_kvg.DictReader(_fh_kvg)))
+    except Exception:
+        _kvg_tri = {}
+    _kvg_realtime = bool(_kvg_tri.get("present"))
+    if _kvg_realtime:
+        _kvg_cached = _kvg_tri["reused"]
+        _kvg_prompt = _kvg_tri["reused"] + _kvg_tri["computed"]
+        _kvg_prompt_src = ""
+        # Output from generation_tokens_total; without it the realtime decode
+        # fallback above (same counter, already labelled a lower bound) stands.
+        if _kvg_tri["output_src"].startswith("Δsglang_generation") and _kvg_tri["output"] > 0:
+            _kvg_decode = _kvg_tri["output"]
+            _kvg_decode_src = ""
     _kvg_recomp = max(0.0, _kvg_prompt - _kvg_cached)
     _kvg_new_tok = _kvg_recomp + _kvg_decode
     # What the run would have had to compute with no cache at all. The ratio
@@ -14121,8 +14148,10 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
         _kvg_rank_gb = _kvg_gb / _kvg_tp
         _kvg_avoided_gb = _k_gb_from_bytes(max(0.0, _kvg_demand_tok - _kvg_new_tok) * _kvg_bpt)
         _kvg_note = (
-            f"({_kvg_prompt:,.0f} prompt − {_kvg_cached:,.0f} cached) + "
-            f"{_kvg_decode:,.0f} decode = {_kvg_new_tok:,.0f} tokens of KV "
+            (f"{_kvg_recomp:,.0f} computed prompt (Δrealtime_tokens_total{{mode=prefill_compute}}) + "
+             if _kvg_realtime else
+             f"({_kvg_prompt:,.0f} prompt − {_kvg_cached:,.0f} cached, per-request counters) + ")
+            + f"{_kvg_decode:,.0f} decode = {_kvg_new_tok:,.0f} tokens of KV "
             f"actually computed, × {_k_kb_from_bytes(_kvg_bpt):,.0f} KB/token "
             f"({_kvg_src or 'source not recorded'}"
             f"{'' if _kvg_exact else ', ESTIMATED from the model name'}). "

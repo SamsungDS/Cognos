@@ -66,7 +66,7 @@ def test_executive_tile_reads_every_label_set(tmp_path):
 def test_split_counters_match_unsplit(tmp_path):
     whole = _tile_text(_mk(tmp_path / "whole", with_cumulative=True))
     split = _tile_text(_split_by_streaming(_mk(tmp_path / "split", with_cumulative=True)))
-    pat = r"\(([\d,]+) prompt − ([\d,]+) cached\) \+ ([\d,]+) decode"
+    pat = r"([\d,]+) computed prompt \(Δrealtime_tokens_total\{mode=prefill_compute\}\) \+ ([\d,]+) decode"
     assert re.search(pat, whole).groups() == re.search(pat, split).groups()
 
 

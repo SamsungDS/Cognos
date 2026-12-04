@@ -47,6 +47,7 @@ try:
         resolve_kv_bytes_per_token as _k_resolve_kv,
         window_counter_delta as _k_window_counter_delta,
         token_reuse_density as _k_token_reuse_density,
+        token_reuse_inputs as _k_token_reuse_inputs,
         kv_tier_read_cost as _k_kv_tier_read_cost,
         resolve_gpu_hbm as _k_resolve_gpu_hbm,
         hbm_bandwidth_from_activity as _k_hbm_bw_from_activity,
@@ -72,6 +73,7 @@ except Exception:  # pragma: no cover - standalone/bundled execution
         resolve_kv_bytes_per_token as _k_resolve_kv,
         window_counter_delta as _k_window_counter_delta,
         token_reuse_density as _k_token_reuse_density,
+        token_reuse_inputs as _k_token_reuse_inputs,
         kv_tier_read_cost as _k_kv_tier_read_cost,
         resolve_gpu_hbm as _k_resolve_gpu_hbm,
         hbm_bandwidth_from_activity as _k_hbm_bw_from_activity,
@@ -10119,11 +10121,14 @@ def extract_metrics(data: dict) -> Metrics:
     if isinstance(sg_ts_df, pd.DataFrame) and not sg_ts_df.empty:
         try:
             _rows = sg_ts_df.to_dict("records")
-            m.reuse_reused_tokens = _k_window_counter_delta(_rows, ["mode=prefill_cache"]) or 0.0
-            m.reuse_computed_tokens = _k_window_counter_delta(_rows, ["mode=prefill_compute"]) or 0.0
-            m.reuse_output_tokens = _k_window_counter_delta(_rows, ["generation_tokens_total"]) or 0.0
+            _tri = _k_token_reuse_inputs(_rows)
+            m.reuse_reused_tokens = _tri["reused"]
+            m.reuse_computed_tokens = _tri["computed"]
+            m.reuse_output_tokens = _tri["output"]
+            # Exact KiB per token, not the 0.1-rounded display field, so this
+            # matches the Executive figure to the token.
             _trd = _k_token_reuse_density(m.reuse_reused_tokens, m.reuse_computed_tokens,
-                                          m.reuse_output_tokens, m.kv_bytes_per_token_kb)
+                                          m.reuse_output_tokens, m.kv_bytes_per_token / 1024.0)
             m.reuse_kv_generated_gb = _trd["kv_generated_gb"]
             m.token_reuse_density = _trd["density"]
         except Exception:

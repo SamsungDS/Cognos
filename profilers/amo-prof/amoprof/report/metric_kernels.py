@@ -1484,6 +1484,36 @@ def token_reuse_density(reused_tokens: float, computed_tokens: float,
             "good_fit": density > 100.0, "available": kv_gen_gb > 0}
 
 
+def token_reuse_inputs(rows) -> dict:
+    """The token counts behind Token_Reuse_Density and "KV generated", once.
+
+    One counter family: SGLang's realtime_tokens_total, counted as prefill
+    runs.  reused = Δ{mode=prefill_cache}, computed = Δ{mode=prefill_compute};
+    output = Δgeneration_tokens_total, else Δ{mode=decode} (a lower bound).
+    The Executive tab once took computed prefill from the per-request counters
+    (Δprompt − Δcached, counted at completion) while its numerator came from
+    the realtime family, and printed 5,954,727 reused tokens/GB beside the End
+    Report's 4,866,812 for one run.
+
+    Returns {reused, computed, output, present (realtime compute counter
+    exported), reused_src, computed_src, output_src}.  Counts are 0 when a
+    counter is not exported; `present` tells the caller to use its fallback.
+    """
+    reused = window_counter_delta(rows, ["mode=prefill_cache"])
+    computed = window_counter_delta(rows, ["mode=prefill_compute"])
+    output = window_counter_delta(rows, ["generation_tokens_total"])
+    output_src = "Δsglang_generation_tokens_total"
+    if output is None:
+        output = window_counter_delta(rows, ["mode=decode"])
+        output_src = ("Δsglang_realtime_tokens_total{mode=decode} — generation_tokens_total "
+                      "is not exported; a lower bound on output tokens")
+    return {"reused": float(reused or 0.0), "computed": float(computed or 0.0),
+            "output": float(output or 0.0), "present": computed is not None,
+            "reused_src": "Δsglang_realtime_tokens_total{mode=prefill_cache}",
+            "computed_src": "Δsglang_realtime_tokens_total{mode=prefill_compute}",
+            "output_src": output_src}
+
+
 def kv_movement_bandwidth(loadback_tokens: float = 0.0,
                           backup_tokens: float = 0.0,
                           prefetch_tokens: float = 0.0,
