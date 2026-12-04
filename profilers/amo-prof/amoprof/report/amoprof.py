@@ -48,6 +48,7 @@ try:
         window_counter_delta as _k_window_counter_delta,
         token_reuse_density as _k_token_reuse_density,
         token_reuse_inputs as _k_token_reuse_inputs,
+        window_counter_series as _k_window_counter_series,
         kv_tier_read_cost as _k_kv_tier_read_cost,
         resolve_gpu_hbm as _k_resolve_gpu_hbm,
         hbm_bandwidth_from_activity as _k_hbm_bw_from_activity,
@@ -74,6 +75,7 @@ except Exception:  # pragma: no cover - standalone/bundled execution
         window_counter_delta as _k_window_counter_delta,
         token_reuse_density as _k_token_reuse_density,
         token_reuse_inputs as _k_token_reuse_inputs,
+        window_counter_series as _k_window_counter_series,
         kv_tier_read_cost as _k_kv_tier_read_cost,
         resolve_gpu_hbm as _k_resolve_gpu_hbm,
         hbm_bandwidth_from_activity as _k_hbm_bw_from_activity,
@@ -10530,26 +10532,45 @@ def extract_metrics(data: dict) -> Metrics:
             eng = [c for c in candidates if 'engine_type' in c]
             return eng[0] if eng else (candidates[0] if candidates else None)
 
+        _sess_rows = df.to_dict("records")
+
         def _per_req_stats(sum_col, cnt_col):
-            sc, cc = _find(sum_col), _find(cnt_col)
-            if not sc or not cc:
+            """Per-INTERVAL means (Δsum ÷ Δcount per sample) and their spread.
+
+            These are averages over whole sampling intervals, not per-request
+            values, so their quantiles are not request percentiles; callers
+            use them only where no histogram / benchmark percentile exists.
+
+            Sum and count are each read whole by the shared counter kernel --
+            every label set (SGLang splits these counters by is_streaming),
+            ranks combined -- and aligned on time.  Taking the first matching
+            column paired one label set's sum with another's count, and with a
+            server restart in the window that read 28,547,856 input tokens
+            per request.  A step where either counter falls (a reset) is
+            dropped rather than clipped to zero.
+            """
+            rs = _k_window_counter_series(_sess_rows, [sum_col])
+            rc = _k_window_counter_series(_sess_rows, [cnt_col])
+            if not rs or not rc:
                 return None, []
-            d_sum = df[sc].diff().clip(0)
-            d_cnt = df[cc].diff().clip(0)
-            vals = (d_sum / d_cnt.replace(0, np.nan))[d_cnt > 0].dropna()
+            j = pd.concat([pd.Series(rs[1], index=rs[0]), pd.Series(rc[1], index=rc[0])],
+                          axis=1, join="inner").sort_index()
+            if len(j) < 2:
+                return None, []
+            d_sum = j.iloc[:, 0].diff()
+            d_cnt = j.iloc[:, 1].diff()
+            _ok = (d_cnt > 0) & (d_sum >= 0)
+            vals = (d_sum[_ok] / d_cnt[_ok]).dropna()
             if len(vals) == 0:
-                abs_cnt = df[cc].iloc[-1] - df[cc].iloc[0]
-                abs_sum = df[sc].iloc[-1] - df[sc].iloc[0]
-                if abs_cnt > 0:
-                    vals = pd.Series([abs_sum / abs_cnt])
-                else:
-                    return None, []
+                return None, []
             stats = {k: round(float(getattr(vals, m)() if hasattr(vals, m) else vals.quantile(float(m.replace('p',''))/100)), 3)
                      for k, m in [("mean","mean"),("min","min"),("max","max"),
                                   ("p50","quantile"),("p90","quantile"),("p99","quantile")]}
             stats["p50"] = round(float(vals.quantile(0.50)), 3)
             stats["p90"] = round(float(vals.quantile(0.90)), 3)
             stats["p99"] = round(float(vals.quantile(0.99)), 3)
+            # Per-request mean: ΣΔsum ÷ ΣΔcount, not a mean of interval means.
+            stats["mean"] = round(float(d_sum[_ok].sum() / d_cnt[_ok].sum()), 3)
             return stats, list(vals.round(3))
 
         run_col = _find("num_running_reqs")
@@ -10558,38 +10579,56 @@ def extract_metrics(data: dict) -> Metrics:
             m.sess_max_concurrent  = safe_int(df[run_col].max())
             m.sess_mean_concurrent = round(safe_float(df[run_col].mean()), 2)
 
-        req_col = _find("num_requests_total")
-        if req_col:
-            last_val  = safe_float(df[req_col].dropna().iloc[-1]) if len(df[req_col].dropna()) else 0
-            first_val = safe_float(df[req_col].dropna().iloc[0])  if len(df[req_col].dropna()) else 0
-            delta     = max(last_val - first_val, last_val)
-            m.sess_total_requests = safe_int(delta)
+        # Every label set, reset-safe (shared kernel).  SGLang splits this
+        # counter by is_streaming; the first column was the flat
+        # is_streaming=false series, so a 3,091-request window counted 1
+        # request, and the token means built on that count read 38,063,808
+        # input tokens per request.
+        _req_delta = _k_window_counter_delta(_sess_rows, ["num_requests_total"])
+        if _req_delta is not None:
+            m.sess_total_requests = safe_int(_req_delta)
             dur  = safe_float(df["time_sec"].iloc[-1] - df["time_sec"].iloc[0])
-            reqs = safe_int(last_val - first_val)
+            reqs = safe_int(_req_delta)
             if dur > 0 and reqs > 0:
                 m.sess_arrival_rate_rps = round(reqs / dur, 4)
                 m.sess_inter_arrival_s  = round(dur / reqs, 2)
+
+        # Percentiles already resolved from a latency / token histogram
+        # (server_*_p*, prompt/output_tokens_p*) or from a benchmark's
+        # per-request summary are per-REQUEST.  The per-interval stats below
+        # are averages of whole sampling intervals; their quantiles once
+        # replaced the histogram's and printed E2E p90 / p99 as 0.48 / 0.55 s
+        # beside Grafana's 0.7 / 0.95 s.  They fill in only where no
+        # per-request percentile exists.
+        _have_pct = {"e2e": m.sess_e2e_p50_s > 0, "input": m.sess_input_tok_p50 > 0,
+                     "output": m.sess_output_tok_p50 > 0}
 
         e2e_s, e2e_ts = _per_req_stats("e2e_request_latency_seconds_sum",
                                         "e2e_request_latency_seconds_count")
         if e2e_s:
             m.sess_e2e_mean_s = e2e_s["mean"];  m.sess_e2e_min_s = e2e_s["min"]
-            m.sess_e2e_max_s  = e2e_s["max"];   m.sess_e2e_p50_s = e2e_s["p50"]
-            m.sess_e2e_p90_s  = e2e_s["p90"];   m.sess_e2e_p99_s = e2e_s["p99"]
+            m.sess_e2e_max_s  = e2e_s["max"]
+            if not _have_pct["e2e"]:
+                m.sess_e2e_p50_s = e2e_s["p50"]
+                m.sess_e2e_p90_s = e2e_s["p90"]; m.sess_e2e_p99_s = e2e_s["p99"]
             m.sess_e2e_ts = [round(v * 1000, 0) for v in e2e_ts]
 
         inp_s, inp_ts = _per_req_stats("prompt_tokens_total", "num_requests_total")
         if inp_s:
             m.sess_input_tok_mean = inp_s["mean"]; m.sess_input_tok_min = inp_s["min"]
-            m.sess_input_tok_max  = inp_s["max"];  m.sess_input_tok_p50 = inp_s["p50"]
-            m.sess_input_tok_p90  = inp_s["p90"];  m.sess_input_tok_p99 = inp_s["p99"]
+            m.sess_input_tok_max  = inp_s["max"]
+            if not _have_pct["input"]:
+                m.sess_input_tok_p50 = inp_s["p50"]
+                m.sess_input_tok_p90 = inp_s["p90"]; m.sess_input_tok_p99 = inp_s["p99"]
             m.sess_input_tok_ts   = [round(v, 0) for v in inp_ts]
 
         out_s, out_ts = _per_req_stats("generation_tokens_total", "num_requests_total")
         if out_s:
             m.sess_output_tok_mean = out_s["mean"]; m.sess_output_tok_min = out_s["min"]
-            m.sess_output_tok_max  = out_s["max"];  m.sess_output_tok_p50 = out_s["p50"]
-            m.sess_output_tok_p90  = out_s["p90"];  m.sess_output_tok_p99 = out_s["p99"]
+            m.sess_output_tok_max  = out_s["max"]
+            if not _have_pct["output"]:
+                m.sess_output_tok_p50 = out_s["p50"]
+                m.sess_output_tok_p90 = out_s["p90"]; m.sess_output_tok_p99 = out_s["p99"]
             m.sess_output_tok_ts   = [round(v, 0) for v in out_ts]
 
         q_s, _ = _per_req_stats("queue_time_seconds_sum", "queue_time_seconds_count")
@@ -10628,23 +10667,34 @@ def extract_metrics(data: dict) -> Metrics:
             cols = _matching_cols(*needles)
             if not cols:
                 return 0.0
+            # Reset-safe, by the shared kernel: the sum of each column's
+            # positive steps.  last - first dropped a column whose counter
+            # restarted inside the window, losing everything it had counted.
             total = 0.0
             for col in cols:
                 vals = pd.to_numeric(df[col], errors="coerce").dropna()
                 if len(vals) < 2:
                     continue
-                # Handle ordinary counters and already-windowed/rate-like series.
-                first = float(vals.iloc[0]); last = float(vals.iloc[-1])
-                d = last - first
-                if d >= 0:
-                    total += d
-                elif last > 0 and first == 0:
-                    total += last
+                total += float(_k_counter_total([vals.tolist()])["total"])
             return max(total, 0.0)
 
         def _fill_synth(attr_prefix, mean_val, count, scale=1.0):
             if mean_val <= 0 or count <= 0:
                 return
+            # A per-request percentile already resolved (histogram or
+            # benchmark) survives this mean-only fill.
+            _pfx = {"e2e": "sess_e2e_", "input": "sess_input_tok_",
+                    "output": "sess_output_tok_"}.get(attr_prefix, "")
+            _keep = {f"{_pfx}{q}": getattr(m, f"{_pfx}{q}", 0)
+                     for q in ("p50_s", "p90_s", "p99_s", "p50", "p90", "p99")
+                     if _pfx and hasattr(m, f"{_pfx}{q}") and (getattr(m, f"{_pfx}{q}", 0) or 0) > 0}
+            try:
+                _fill_synth_body(attr_prefix, mean_val, count, scale)
+            finally:
+                for _a, _v in _keep.items():
+                    setattr(m, _a, _v)
+
+        def _fill_synth_body(attr_prefix, mean_val, count, scale=1.0):
             n = int(max(1, min(count, 256)))
             vals = [float(mean_val) * scale] * n
             if attr_prefix == "e2e":
@@ -10802,12 +10852,17 @@ def extract_metrics(data: dict) -> Metrics:
     if _out_tok_total <= 0 and m.gen_tp_mean > 0 and m.run_duration_s > 0:
         _out_tok_total = float(m.gen_tp_mean * m.run_duration_s)
 
+    # Percentiles from the token histogram are measured per request; a mean
+    # reconstructed from totals is never a reason to discard them.
+    _tok_hist_in = safe_float(sg.get("prompt_tokens_p50", 0)) > 0
+    _tok_hist_out = safe_float(sg.get("output_tokens_p50", 0)) > 0
     if _prompt_tok_total > 0 and m.sess_total_requests > 0:
         _prompt_mean_from_total = _prompt_tok_total / max(m.sess_total_requests, 1)
         if m.sess_input_tok_mean <= 0 or _prompt_mean_from_total > (m.sess_input_tok_mean * 2.0):
             m.sess_input_tok_mean = _prompt_mean_from_total
             # Reset percentiles/trace if they were based on an implausible old mean.
-            if m.sess_input_tok_p50 <= 0 or m.sess_input_tok_p50 < _prompt_mean_from_total * 0.25:
+            if not _tok_hist_in and (m.sess_input_tok_p50 <= 0
+                                     or m.sess_input_tok_p50 < _prompt_mean_from_total * 0.25):
                 m.sess_input_tok_p50 = 0
                 m.sess_input_tok_p90 = 0
                 m.sess_input_tok_p99 = 0
@@ -10818,7 +10873,8 @@ def extract_metrics(data: dict) -> Metrics:
         _out_mean_from_total = _out_tok_total / max(m.sess_total_requests, 1)
         if m.sess_output_tok_mean <= 0 or _out_mean_from_total > (m.sess_output_tok_mean * 2.0):
             m.sess_output_tok_mean = _out_mean_from_total
-            if m.sess_output_tok_p50 <= 0 or m.sess_output_tok_p50 < _out_mean_from_total * 0.25:
+            if not _tok_hist_out and (m.sess_output_tok_p50 <= 0
+                                      or m.sess_output_tok_p50 < _out_mean_from_total * 0.25):
                 m.sess_output_tok_p50 = 0
                 m.sess_output_tok_p90 = 0
                 m.sess_output_tok_p99 = 0
