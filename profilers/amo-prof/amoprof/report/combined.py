@@ -15573,6 +15573,34 @@ _OUTER_JS = r"""
 """
 
 
+_IN_FRAME_ANCHORS_JS = """<script data-amoprof="in-frame-anchors">
+(function () {
+  /* In-page links ("#id") scroll within this frame.  In a srcdoc frame they
+     would otherwise resolve against the parent's URL and load it here.
+     The jump is instant, as a native "#" link's is. */
+  document.addEventListener('click', function (e) {
+    var a = e.target && e.target.closest ? e.target.closest('a[href^="#"]') : null;
+    if (!a || e.defaultPrevented) { return; }
+    e.preventDefault();
+    var id = decodeURIComponent(a.getAttribute('href').slice(1));
+    if (!id) { window.scrollTo(0, 0); return; }
+    var el = document.getElementById(id) || document.getElementsByName(id)[0];
+    if (el) { el.scrollIntoView({block: 'start'}); }
+  }, true);
+})();
+</script>"""
+
+
+def _with_in_frame_anchors(html_str: str) -> str:
+    """`html_str` with the in-frame anchor handler, added once, before </body>."""
+    if not html_str or 'data-amoprof="in-frame-anchors"' in html_str:
+        return html_str
+    i = html_str.lower().rfind("</body>")
+    if i < 0:
+        return html_str + _IN_FRAME_ANCHORS_JS
+    return html_str[:i] + _IN_FRAME_ANCHORS_JS + html_str[i:]
+
+
 def merge_reports(
     static_html: str,
     interactive_html: str,
@@ -15585,6 +15613,12 @@ def merge_reports(
     page_title = f"{title}{label_suffix}"
 
     def _srcdoc(html_str: str) -> str:
+        # A srcdoc frame takes its base URL from this page, so an in-page link
+        # such as href="#layer-a5" resolves to <combined file>#layer-a5 -- a
+        # different document -- and clicking it loaded the whole combined
+        # report inside the frame: one more tab bar per click.  Every tab gets
+        # a handler that keeps such links inside their own frame.
+        html_str = _with_in_frame_anchors(html_str)
         return html_str.replace('&', '&amp;').replace('"', '&quot;')
 
     exe_srcdoc = _srcdoc(executive_html or "<html><body><h1>Executive Summary unavailable</h1></body></html>")
