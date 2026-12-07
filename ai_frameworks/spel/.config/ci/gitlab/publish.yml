@@ -1,0 +1,50 @@
+publish release artifacts - Gitlab:
+  stage: .post
+  image: alpine:3.19.1
+  before_script:
+    - apk add git curl
+  script:
+    # Get the latest tagged version
+    - export VERSION=$(git describe --abbrev=4 --always --tags)
+    - echo "Tagged Version - $VERSION"
+    # publish artifacts to Gitlab 
+    - |
+      find ./$ARTIFACTS_DIR/ -type f \( -name "*.whl" \) -exec sh -c \
+      ' \
+        FILEPATH="$1"
+        FILENAME="$(basename "$FILEPATH")"
+        GITLAB_PACKAGE_URL="$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/$CI_PROJECT_NAME/${VERSION:1}/$FILENAME"
+        if ! curl --fail --verbose --header "PRIVATE-TOKEN: $CI_TOKEN" \
+            --insecure --upload-file {} \
+            "$GITLAB_PACKAGE_URL"; then
+          echo "ERROR: Failed to upload $FILENAME to $GITLAB_PACKAGE_URL"
+          exit 1
+        fi
+      ' shell {} \;
+  needs:
+    - release build
+  rules:
+    - !reference [.default_rules, push_only]
+
+publish release artifacts - Nexus:
+  extends: publish release artifacts - Gitlab
+  script:
+    - |
+      find ./$ARTIFACTS_DIR/ -type f -name "*.whl" -exec sh -c \
+        ' \
+          FILEPATH="$1"
+          FILENAME="$(basename "$FILEPATH")"
+          PYPI_REPO_NAME="spel"
+          NEXUS_REST_URL="${NEXUS_URL%/repository}/service/rest/v1/components"
+          if ! curl --fail --verbose --user "$NEXUS_USER:$NEXUS_SECRET" \
+              -X POST "$NEXUS_REST_URL?repository=$PYPI_REPO_NAME" \
+              -H "accept: application/json" \
+              -H "Content-Type: multipart/form-data" \
+              -F "pypi.asset=@$FILEPATH"; then
+            echo "ERROR: Failed to upload $FILENAME to $NEXUS_URL"
+            exit 1
+          fi
+        ' shell {} \;
+  parallel:
+    matrix:
+      - OS: ubuntu24
