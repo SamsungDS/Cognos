@@ -8,6 +8,7 @@
 /features/ @@maintainer
 /apps/sapp/ @@maintainer
 /profilers/amo-prof/ @@maintainer
+/ai_frameworks/ @@maintainer
 /VERSION @@maintainer
 /CODEOWNERS @@maintainer
 /gitlab/ @@maintainer

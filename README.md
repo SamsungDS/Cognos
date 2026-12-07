@@ -75,6 +75,14 @@ timelines and a detailed end report) that show where a workload's bottleneck is 
 standalone Python package with its own version and is not part of the Cognos packages. See the
 [AMO-Prof README](profilers/amo-prof/README.md).
 
+## AI frameworks
+
+#### SPEL
+
+SPEL (Samsung PyTorch Extension Library) integrates new devices into PyTorch as an out-of-tree backend, without
+needing extensive knowledge of PyTorch internals. It is a standalone Python package and is not part of the Cognos
+packages. See the [SPEL README](ai_frameworks/spel/README.md).
+
 ## Repository layout
 
 | Path | Contents |
@@ -82,6 +90,7 @@ standalone Python package with its own version and is not part of the Cognos pac
 | `features/` | The Cognos components: `core`, `mgmt-fw`, `cxl`, `slat`, `ras`, `me`, `node`. |
 | `apps/sapp` | The Cognos management application: backend, subscriber and user interface. |
 | `profilers/amo-prof` | The AMO-Prof profiler. |
+| `ai_frameworks/spel` | SPEL, the Samsung PyTorch Extension Library. |
 | `cama` | CaMa (coming soon). |
 | `deploy/ansible/` | The Ansible playbooks and roles that deploy Cognos, and the deployment scripts. |
 | `utils/` | Utilities (empty for now). |
@@ -143,6 +152,19 @@ amoprof --version
 ```
 
 [profilers/amo-prof/README.md](profilers/amo-prof/README.md) describes the options and the collectors' tools.
+
+#### SPEL
+
+SPEL builds on Ubuntu 24.04. From `ai_frameworks/spel`:
+
+```bash
+cd ai_frameworks/spel
+sudo ./scripts/dependencies/install.sh   # once: OS packages and the Python environment
+./scripts/build.sh --release             # -> dist/torch_spel-<version>-*.whl
+./scripts/build.sh --run-tests           # Python and C++ unit tests
+```
+
+[ai_frameworks/spel/README.md](ai_frameworks/spel/README.md) describes the options and the hardware backend.
 
 ## Deploy
 

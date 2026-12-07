@@ -43,7 +43,7 @@ class CiConfigTest(unittest.TestCase):
             self.assertIn(variable, ca)
 
     def test_jobs_outside_a_release_skip_tag_pipelines(self):
-        for job in ("test amo-prof:", ".deploy:"):
+        for job in ("test amo-prof:", ".deploy:", ".spel:"):
             block = CONFIG[CONFIG.index("\n" + job):][:900]
             rules = block[block.index("  rules:"):]
             with self.subTest(job=job):
@@ -79,6 +79,15 @@ class CiConfigTest(unittest.TestCase):
                 builds = lambda text: sorted(set(re.findall(r"job: (build [a-z-]+), optional: true", text)))
                 self.assertEqual(builds(job(f"scan {component}")), builds(job(f"test {component}")))
         self.assertIn("  before_script: []\n", job("scan sapp"))  # its own scanner image, nothing to install
+
+    def test_spel_jobs_share_its_rules_and_image(self):
+        # Every spel job runs only when spel changes, never in tag pipelines, and in the image of its commit.
+        for job in ("build spel image", "build spel", "test spel", "test spel demo"):
+            with self.subTest(job=job):
+                block = CONFIG[CONFIG.index(f"\n{job}:\n"):][:120]
+                self.assertRegex(block, r"extends: (\[\.image, \.spel\]|\.spel-job)\n")
+        job = CONFIG[CONFIG.index("\n.spel-job:\n"):][:200]
+        self.assertIn("name: $CI_REGISTRY_IMAGE/spel:$OS-$CI_COMMIT_SHORT_SHA", job)
 
     def test_unit_tests_retry_once(self):
         block = CONFIG[CONFIG.index("\n.test:"):][:600]

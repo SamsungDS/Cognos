@@ -1,0 +1,3 @@
+[submodule "ai_frameworks/spel/third_party/ndc_hw/ndc-api"]
+	path = ai_frameworks/spel/third_party/ndc_hw/ndc-api
+	url = https://github.com/opencomputeproject/samsung-ndc.git
