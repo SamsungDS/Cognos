@@ -1,0 +1,22 @@
+integration test:
+  stage: test
+  image:
+    name: $IMAGE_TAG
+    pull_policy: always
+  script:
+    - $BUILD_COMMAND
+  artifacts:
+    name: integration test
+    expire_in: 300 seconds
+    paths:
+     - build
+  variables:
+    IMAGE_TAG: $CI_REGISTRY_IMAGE:${DOCKERFILE_NAME}-$DOCKER_BRANCH_NAME
+    BUILD_COMMAND: ./scripts/build.sh -d spel_ndc_sim
+  needs:
+    - build docker
+  parallel:
+    matrix:
+      - DOCKERFILE_NAME: ubuntu24
+  rules:
+    - !reference [.default_rules, merge_and_push]

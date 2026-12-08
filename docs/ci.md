@@ -34,11 +34,12 @@ jobs.
 - A change under `features/core`, `features/mgmt-fw`, `gitlab/`, `ci/`, `VERSION` or `build.sh` (`.rebuild-all`)
   builds and tests every component.
 - A change in one component's folder builds and tests only that component.
-- amo-prof and `deploy/ansible/` run only when their own folder changes.
+- amo-prof, spel (`ai_frameworks/spel`) and `deploy/ansible/` run only when their own folder changes; spel also
+  when `ci/image.sh` changes.
 - Anything else (docs, for example) builds nothing; only "check version" runs, and on `main` also
   "publish dev set", which then republishes the previous set unchanged.
-- Tag, schedule and web pipelines run every job, except that tag pipelines skip "test amo-prof" and the ansible jobs
-  (neither is part of a release). Images are still reused when their inputs are unchanged.
+- Tag, schedule and web pipelines run every job, except that tag pipelines skip "test amo-prof", the spel jobs and
+  the ansible jobs (none of them is part of a release). Images are still reused when their inputs are unchanged.
 
 ## Stages and jobs
 
@@ -51,6 +52,7 @@ Stages: `build-images`, `build`, `test`, `scan`, `publish`, `release`.
 | test \<component\> | test | runs the unit tests ([Tests](#tests)) |
 | scan \<component\> | scan | Sonar analysis, `main` only ([Scans](#scans)) |
 | test amo-prof | test | builds the amo-prof wheel and runs its tests |
+| build spel image, build spel, test spel, test spel demo | build-images, build, test | ubuntu24 only: builds or reuses spel's image, builds the spel wheel, runs its Python and C++ unit tests, and runs the Qwen3-0.6B demo on the simulated device |
 | publish dev set | publish | every `main` push, schedule and web run ([Dev sets](#dev-sets)) |
 | propose release, create release, tag patch, backport, publish release | release, publish | see [Releases](#releases) |
 | deploy cognos | deploy | by hand on a `main` pipeline ([Deploy to the test hosts](#deploy-to-the-test-hosts)) |
@@ -76,7 +78,8 @@ A component image depends only on its `scripts/docker/<os>.DOCKERFILE` and `scri
 - Tag does not exist (the Dockerfile or `scripts/dependencies/` changed): the image is built and pushed.
 - Build and test jobs use `<component>:<os>-<short sha>`, so overlapping pipelines never use each other's image.
 
-An image holds only the base OS and the operating system's packages. The Cognos packages a component builds
+An image holds only the base OS and the operating system's packages (spel's also holds its Python environment,
+`/usr/local/svk/spel/venv`). The Cognos packages a component builds
 against are installed by `build.sh` at build time (see Builds).
 
 ## Builds
