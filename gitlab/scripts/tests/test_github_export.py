@@ -1,5 +1,5 @@
 """gitlab/scripts/github-export.sh: the history for GitHub, without large files and without e-mail addresses in the
-commit messages, and the same every time."""
+commit messages, with the optional REPLACE_TEXT rules applied to the files, and the same every time."""
 
 import os
 import shutil
@@ -73,6 +73,29 @@ class GitHubExportTest(TempDirTestCase):
         self.export("two")
         old = sh("git", "rev-parse", "main", cwd=self.tmp / "one").stdout.strip()
         self.assertEqual(sh("git", "rev-parse", "main~1", cwd=self.tmp / "two").stdout.strip(), old)
+
+    def test_replace_text_rules_change_the_files_in_every_commit(self):
+        self.commit({"README.md": "Clone https://git.internal.example/team/repo.git first\n"}, "Add a README")
+        self.commit({"README.md": "Clone the repository first\n", "c.txt": "c\n"}, "Reword the README")
+        rules = self.tmp / "rules.txt"
+        rules.write_text("regex:https?://git\\.internal\\.example[^\\s]*==>[internal link removed]\n")
+        env = self.env(FILTER_REPO=FILTER_REPO, MAX_FILE_SIZE="2K", REPLACE_TEXT=str(rules))
+        for out in ("one", "two"):
+            sh(EXPORT, str(self.src), "main", str(self.tmp / out), env=env)
+        history = sh("git", "log", "-p", "main", cwd=self.tmp / "one").stdout
+        self.assertNotIn("git.internal.example", history)
+        self.assertIn("Clone [internal link removed] first", history)
+        head = lambda out, rev="main": sh("git", "rev-parse", rev, cwd=self.tmp / out).stdout.strip()
+        # The same rules give the same commits, and commits the rules do not touch stay as without them.
+        self.assertEqual(head("one"), head("two"))
+        self.export("plain")
+        self.assertEqual(head("one", "main~2"), head("plain", "main~2"))
+
+    def test_a_missing_replace_text_file_is_refused(self):
+        result = sh(EXPORT, str(self.src), "main", str(self.tmp / "out"), check=False,
+                    env=self.env(FILTER_REPO=FILTER_REPO, REPLACE_TEXT=str(self.tmp / "missing.txt")))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("REPLACE_TEXT file", result.stderr)
 
     def test_existing_out_is_refused(self):
         (self.tmp / "out").mkdir()

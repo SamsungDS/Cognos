@@ -3,9 +3,13 @@
 #   - files larger than 100 MB, which GitHub refuses, are removed from every commit (a commit left with no change
 #     goes);
 #   - e-mail addresses are removed from the commit messages: "Signed-off-by: Name <address>" keeps the name, any
-#     other address becomes "[e-mail removed]".
+#     other address becomes "[e-mail removed]";
+#   - with REPLACE_TEXT set, the file contents in every commit are changed by the rules in that file (the format of
+#     git filter-repo --replace-text: one "literal==>replacement" or "regex:pattern==>replacement" per line). The
+#     rules are kept outside this repository, so that what they remove is not published here.
 # The same input always gives the same commits, so an export of a newer <branch> adds commits on top of the last one
-# and pushes to GitHub as a fast-forward.
+# and pushes to GitHub as a fast-forward. That holds only with the same REPLACE_TEXT rules every time, and a rule
+# must not match anything already published, or the commits that are on GitHub change.
 #
 # Usage: gitlab/scripts/github-export.sh <repository> <branch> <out>
 #   <repository>  a path or URL to clone from, e.g. . (this checkout)
@@ -13,7 +17,8 @@
 #   <out>         a new directory: the exported repository (bare), with <branch> only
 #
 # Needs git and git-filter-repo (FILTER_REPO, default git-filter-repo on PATH). MAX_FILE_SIZE (default 100M) is for
-# the tests. After the export it checks the result and fails if a large file or an e-mail address is left.
+# the tests. After the export it checks the result and fails if a large file or an e-mail address is left (what the
+# REPLACE_TEXT rules replace is not checked).
 set -euo pipefail
 
 die() {
@@ -27,6 +32,11 @@ FILTER_REPO=${FILTER_REPO:-git-filter-repo}
 MAX_FILE_SIZE=${MAX_FILE_SIZE:-100M}
 command -v "$FILTER_REPO" > /dev/null || die "git-filter-repo not found (set FILTER_REPO)"
 [[ ! -e $OUT ]] || die "$OUT exists already"
+TEXT_RULES=()
+if [[ -n ${REPLACE_TEXT:-} ]]; then
+    [[ -f $REPLACE_TEXT ]] || die "REPLACE_TEXT file $REPLACE_TEXT not found"
+    TEXT_RULES=(--replace-text "$(realpath "$REPLACE_TEXT")")
+fi
 
 case $MAX_FILE_SIZE in
     *K) MAX_BYTES=$((${MAX_FILE_SIZE%K} * 1024)) ;;
@@ -46,7 +56,7 @@ cat > "$RULES" << EOF
 regex:[ \t]*<${EMAIL}>==>
 regex:${EMAIL}==>[e-mail removed]
 EOF
-"$FILTER_REPO" --quiet --strip-blobs-bigger-than "$MAX_FILE_SIZE" --replace-message "$RULES"
+"$FILTER_REPO" --quiet --strip-blobs-bigger-than "$MAX_FILE_SIZE" --replace-message "$RULES" ${TEXT_RULES[@]+"${TEXT_RULES[@]}"}
 
 after=$(git rev-list --count "$BRANCH")
 echo "$BRANCH: $before commits, $after exported ($((before - after)) left with no change)"
