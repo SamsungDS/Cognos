@@ -3820,18 +3820,22 @@ def _build_parser() -> argparse.ArgumentParser:
                         "and both raw data and reports land in it. "
                         "Default: the run-dir itself (original behaviour).")
     # ── Report flags (apply in all modes) ───────────────────────────────────
-    a.add_argument("--amoprof-report", action="store_true",
-                   help="Generate the static amoprof_report.html (matplotlib PNGs "
-                        "with full bottleneck analysis, KPI cards, and formulas).")
+    a.add_argument("--endreport", "--amoprof-report", dest="amoprof_report",
+                   action="store_true",
+                   help="Generate the End Report — the static deep-dive "
+                        "(matplotlib PNGs with full bottleneck analysis, KPI cards, "
+                        "and formulas) — and, with --combined-report, add it as the "
+                        "End Report tab. Off by default. --amoprof-report is the "
+                        "older name for the same flag.")
     a.add_argument("--interactive-report", action="store_true",
                    help="Generate the interactive amoprof_interactive.html "
                         "(Plotly hover charts, cake-ordered sections).")
     a.add_argument("--combined-report", action="store_true",
-                   help="Generate a single amoprof_combined.html that embeds BOTH "
-                        "the static and interactive reports in two tabs "
-                        "(⚡ Interactive | 📊 Static). Implies --amoprof-report "
-                        "and --interactive-report — both are generated and then "
-                        "merged. Use this as the default one-file-to-share output.")
+                   help="Generate a single amoprof_combined.html with the "
+                        "Executive and Interactive reports in tabs. Implies "
+                        "--interactive-report. The End Report tab is added only "
+                        "with --endreport. Use this as the default "
+                        "one-file-to-share output.")
     a.add_argument("--layered-report", action="store_true",
                    help="Generate amoprof_layered.html — one <section> per "
                         "AI-stack layer, driven by amoprof.layers.LayerModule."
@@ -4955,12 +4959,14 @@ def _analyze(args) -> int:
         log.debug("raw-dir audit failed: %s", e)
 
     # ── Resolve effective report flags ──────────────────────────────────────
-    # --combined-report implies both --amoprof-report and --interactive-report
+    # --combined-report implies --interactive-report.  The End Report (the
+    # static deep-dive) is built only with --endreport (alias --amoprof-report);
+    # without it the combined report has the Executive and Interactive tabs.
     _combined = getattr(args, "combined_report", False)
     from datetime import datetime as _dt_now
     # Single timestamp per invocation so the static / interactive /
     # combined reports of one run share an identical name stem.
-    _do_static      = getattr(args, "amoprof_report",    False) or _combined
+    _do_static      = getattr(args, "amoprof_report",    False)
     _do_interactive = getattr(args, "interactive_report", False) or _combined
 
     _static_path:      "Path | None" = None
@@ -5016,7 +5022,9 @@ def _analyze(args) -> int:
             log.warning("interactive report failed: %s", e)
 
     # ── 7. Combined tabbed report ────────────────────────────────────────────
-    if _combined and _static_path and _interactive_path:
+    # The End Report tab is included only when it was asked for (--endreport);
+    # asked for but failed still skips the combined report, as before.
+    if _combined and _interactive_path and (_static_path or not _do_static):
         try:
             from .report.combined import build_combined_report
             combined_path = report_dir / report_filename(raw_dir, "combined", when=_report_ts,
@@ -5029,13 +5037,16 @@ def _analyze(args) -> int:
                 run_label=run_dir.name,
                 theme=_theme,
                 net_iface=getattr(args, "net_iface", "") or "",
+                include_end_report=bool(_do_static),
             )
-            log.info("Wrote combined report: %s", combined_path)
+            log.info("Wrote combined report: %s%s", combined_path,
+                     "" if _do_static else " (no End Report tab; pass --endreport to add it)")
             _relabel_report_for_engine(combined_path, raw_dir)
         except Exception as e:
             log.warning("combined report failed: %s", e)
     elif _combined:
-        log.warning("combined report skipped — static or interactive generation failed")
+        log.warning("combined report skipped — %s generation failed",
+                    "End Report" if (_do_static and not _static_path) else "interactive")
 
     # ── 8. Layered per-layer report ─────────────────────────────────────────
     # Additive: runs alongside the existing reports. Stage 4 output, driven

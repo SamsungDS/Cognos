@@ -4271,8 +4271,13 @@ def build_executive_summary_html(*args, **kwargs) -> str:
 def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
                                   interactive_figures: "dict | None" = None,
                                   static_kpi_overrides: "dict | None" = None,
-                                  net_iface: str = "") -> str:
+                                  net_iface: str = "",
+                                  end_report_tab: bool = True) -> str:
     """Generate a self-contained executive summary HTML page from a run's raw/ directory.
+
+    `end_report_tab` says whether the combined report carries an End Report
+    tab, so the deep-dive pointer either sends the reader there or says how
+    to add it (--endreport).
 
     Reads sglang_summary.json, gpu_summary.json, summary.json, setup_details.json,
     and blktrace distribution CSVs to produce:
@@ -15378,8 +15383,8 @@ def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
 <!-- ┌──────────── 5. Deep-dive references (pointer only) ──────────── -->
 <div class="section-label">Deep-dive references</div>
 <div class="card" style="border-left:4px solid #64748b">
-  <h2>🔗 Reference material lives in the End Report tab</h2>
-  <p class="sub" style="margin-bottom:8px">To keep this tab focused on findings and actions, verbose reference material has been consolidated in the End Report tab. Open the End Report for:</p>
+  <h2>🔗 Reference material lives in the End Report{' tab' if end_report_tab else ''}</h2>
+  <p class="sub" style="margin-bottom:8px">{'To keep this tab focused on findings and actions, verbose reference material has been consolidated in the End Report tab. Open the End Report for:' if end_report_tab else 'To keep this tab focused on findings and actions, verbose reference material lives in the End Report, which this report leaves out by default. Re-run <code>amoprof analyze</code> with <code>--endreport</code> to add it as a tab. It holds:'}</p>
   <ul style="margin:0;padding-left:22px;color:#e2e8f0;line-height:1.85;font-size:13px">
     <li>🎯 <strong>Cache-hit methodology</strong> — primary/prefill-token/cached-prompt/time-weighted/request-weighted formulas.</li>
     <li>📐 <strong>Executive KPI formulas &amp; metric sources</strong> — full Prometheus/counter derivations.</li>
@@ -15426,7 +15431,11 @@ _OUTER_CSS = """
 _OUTER_JS = r"""
 <script>
 (function() {
-  var TABS = ['executive', 'interactive', 'static'];
+  /* Only the tabs this page has: the End Report tab is optional, and a
+     remembered "static" choice must not open a page with nothing selected. */
+  var TABS = ['executive', 'interactive', 'static'].filter(function (t) {
+    return !!document.getElementById('frame-' + t);
+  });
   var KEY  = 'amoprof_active_tab';
   var _staticLoaded = false;
 
@@ -15607,8 +15616,10 @@ def merge_reports(
     executive_html: str = "",
     run_label: str = "",
     title: str = "AMOprof Combined Report",
+    include_end_report: bool = True,
 ) -> str:
-    """Return a combined HTML string with executive, interactive, and static tabs."""
+    """Return a combined HTML string with executive, interactive and (when
+    `include_end_report`) End Report tabs."""
     label_suffix = f" — {run_label}" if run_label else ""
     page_title = f"{title}{label_suffix}"
 
@@ -15623,8 +15634,22 @@ def merge_reports(
 
     exe_srcdoc = _srcdoc(executive_html or "<html><body><h1>Executive Summary unavailable</h1></body></html>")
     int_srcdoc = _srcdoc(interactive_html)
-    sta_srcdoc = _srcdoc(static_html)
     _VERSION   = _AMOPROF_VERSION  # surfaced in the tab-bar logo so the user sees what version produced the report
+    if include_end_report:
+        sta_srcdoc = _srcdoc(static_html)
+        _end_btn = (
+            '<button id="btn-static" class="tab-btn" role="tab" onclick="amoprofShowTab(\'static\')" '
+            'title="End report — full deep-dive: matplotlib PNGs, bottleneck table, all formulas, '
+            'per-chart takeaways">📊 End Report<span class="tab-badge">DEEP-DIVE</span>'
+            '<select id="section-select-static" class="tab-section-select" '
+            'aria-label="End Report sections"></select></button>')
+        _end_frame = (f'<iframe id="frame-static" class="tab-frame" data-srcdoc="{sta_srcdoc}" '
+                      f'title="Static Report"></iframe>')
+        _hint = "⌨ Alt+1 / Alt+2 / Alt+3"
+    else:
+        # Left out unless --endreport: no button, no frame.
+        _end_btn = _end_frame = ""
+        _hint = "⌨ Alt+1 / Alt+2"
 
     return f"""<!DOCTYPE html>
 <html lang=\"en\">
@@ -15639,13 +15664,13 @@ def merge_reports(
   <div class=\"tab-logo\">📊 <span>AMO</span>prof <span class=\"tab-ver\">v{_VERSION}</span></div>
   <button id=\"btn-executive\" class=\"tab-btn\" role=\"tab\" onclick=\"amoprofShowTab('executive')\" title=\"Executive summary — quick findings and data-source health\">🧭 Executive<span class=\"tab-badge\">SUMMARY</span><select id=\"section-select-executive\" class=\"tab-section-select\" aria-label=\"Executive sections\"></select></button>
   <button id=\"btn-interactive\" class=\"tab-btn\" role=\"tab\" onclick=\"amoprofShowTab('interactive')\" title=\"Interactive Plotly charts — hover for exact values\">⚡ Interactive<span class=\"tab-badge\">PLOTLY</span><select id=\"section-select-interactive\" class=\"tab-section-select\" aria-label=\"Interactive sections\"></select></button>
-  <button id=\"btn-static\" class=\"tab-btn\" role=\"tab\" onclick=\"amoprofShowTab('static')\" title=\"End report — full deep-dive: matplotlib PNGs, bottleneck table, all formulas, per-chart takeaways\">📊 End Report<span class=\"tab-badge\">DEEP-DIVE</span><select id=\"section-select-static\" class=\"tab-section-select\" aria-label=\"End Report sections\"></select></button>
+  {_end_btn}
   <div class=\"tab-spacer\"></div>
-  <div class=\"tab-hint\">⌨ Alt+1 / Alt+2 / Alt+3</div>
+  <div class=\"tab-hint\">{_hint}</div>
 </div>
 <iframe id=\"frame-executive\" class=\"tab-frame\" srcdoc=\"{exe_srcdoc}\" title=\"Executive Summary\"></iframe>
 <iframe id=\"frame-interactive\" class=\"tab-frame\" srcdoc=\"{int_srcdoc}\" title=\"Interactive Report\"></iframe>
-<iframe id=\"frame-static\" class=\"tab-frame\" data-srcdoc=\"{sta_srcdoc}\" title=\"Static Report\"></iframe>
+{_end_frame}
 {_OUTER_JS}
 </body>
 </html>"""
@@ -15887,8 +15912,14 @@ def build_combined_report(
     run_label: str = "",
     theme: str = "dark",
     net_iface: str = "",
+    include_end_report: bool = True,
 ) -> Path:
-    """Generate a combined tabbed HTML report."""
+    """Generate a combined tabbed HTML report.
+
+    `include_end_report=False` leaves the End Report (the static deep-dive)
+    out: it is neither loaded nor generated, and the page has the Executive and
+    Interactive tabs only.  `analyze` passes it unless --endreport is given.
+    """
     import logging
     log = logging.getLogger("amoprof.combined")
     raw_dir = _amoprof_resolve_raw_dir(Path(raw_dir))
@@ -15930,7 +15961,10 @@ def build_combined_report(
     except Exception:
         l3_backend_class = ""
 
-    if static_html_path and Path(static_html_path).exists():
+    if not include_end_report:
+        static_html = ""
+        log.info("combined: End Report left out (not requested)")
+    elif static_html_path and Path(static_html_path).exists():
         static_html = Path(static_html_path).read_text(encoding='utf-8', errors='replace')
         log.info("combined: loaded static report from %s (%d KB)", static_html_path, len(static_html) // 1000)
     else:
@@ -15995,30 +16029,35 @@ def build_combined_report(
         # All three tabs use the same common KPI object. Do not extract/re-merge
         # common values from already-rendered HTML because that recreates drift.
         interactive_html = apply_common_kpis_to_html(interactive_html, raw_dir, canonical_kpi_overrides)
-        static_html = apply_common_kpis_to_html(static_html, raw_dir, canonical_kpi_overrides)
+        if include_end_report:
+            static_html = apply_common_kpis_to_html(static_html, raw_dir, canonical_kpi_overrides)
         executive_html = build_executive_summary_html(
             raw_dir, run_label=run_label,
             interactive_figures=interactive_figures,
             static_kpi_overrides=canonical_kpi_overrides,
-            net_iface=net_iface)
+            net_iface=net_iface,
+            end_report_tab=include_end_report)
         executive_html = apply_common_kpis_to_html(executive_html, raw_dir, canonical_kpi_overrides)
         executive_html = _canonical_kpi_tile_order_html(executive_html)
         interactive_html = _canonical_kpi_tile_order_html(interactive_html)
-        static_html = _canonical_kpi_tile_order_html(static_html)
+        if include_end_report:
+            static_html = _canonical_kpi_tile_order_html(static_html)
         executive_html = _amoprof_storage_label_cleanup(executive_html, l3_backend_class)
         log.info("combined: generated executive summary (%d KB)", len(executive_html) // 1000)
     except Exception as e:
         log.warning("combined: executive summary generation failed: %s", e)
         executive_html = "<html><body><h1>Executive Summary unavailable</h1><p>See Interactive and Static tabs.</p></body></html>"
 
-    static_html = _remove_end_report_cross_layer_correlation_section(static_html)
-    static_html = _remove_setup_aware_sglang_launch_tuning_section(static_html)
-    static_html = _ensure_static_dram_section_visible(static_html, executive_html)
+    if include_end_report:
+        static_html = _remove_end_report_cross_layer_correlation_section(static_html)
+        static_html = _remove_setup_aware_sglang_launch_tuning_section(static_html)
+        static_html = _ensure_static_dram_section_visible(static_html, executive_html)
+        static_html = _amoprof_storage_label_cleanup(static_html, l3_backend_class)
     interactive_html = _remove_setup_aware_sglang_launch_tuning_section(interactive_html)
     executive_html = _remove_setup_aware_sglang_launch_tuning_section(executive_html)
-    static_html = _amoprof_storage_label_cleanup(static_html, l3_backend_class)
     interactive_html = _amoprof_storage_label_cleanup(interactive_html, l3_backend_class)
-    combined = merge_reports(static_html, interactive_html, executive_html=executive_html, run_label=run_label)
+    combined = merge_reports(static_html, interactive_html, executive_html=executive_html,
+                             run_label=run_label, include_end_report=include_end_report)
     # v1.39.85: do not run broad L3/no-L3 cleanup after iframe embedding.
     # The End Report frame uses data-srcdoc escaping; post-merge regex cleanup can
     # corrupt that payload and make the whole End Report tab disappear.  Child

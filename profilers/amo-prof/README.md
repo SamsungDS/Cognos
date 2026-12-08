@@ -696,7 +696,7 @@ amoprof analyze \
   --run-dir ./amoprof_results/metrics_run_YYYYMMDD_HHMMSS \
   --combined-report \
   --interactive-report \
-  --amoprof-report \
+  --endreport \
   --prom-rate-window 5m
 ```
 
@@ -1098,9 +1098,9 @@ Only the metrics for the selected collector(s) then appear at
 
 | Option | Use |
 |---|---|
-| `--combined-report` | Generate the tabbed Executive / Interactive / End Report HTML. |
+| `--combined-report` | Generate the tabbed HTML: Executive and Interactive tabs, plus the End Report tab when `--endreport` is also given. |
 | `--interactive-report` | Generate only the interactive Plotly report. |
-| `--amoprof-report` | Generate only the static End Report. |
+| `--endreport` | Generate the static End Report (deep-dive) — standalone, and as a tab of `--combined-report`. Off by default for `analyze`. `--amoprof-report` is the older name for the same flag. |
 | `--report-theme dark|light|off` | Select report styling and explanatory tooltip behavior. |
 | `--prefer local|prometheus` | Pick which source wins when local CSVs and Prometheus both provide the same metric. |
 | `--prom-rate-window 5m` | Set Prometheus `rate()` window for percentile timeseries. |
