@@ -1677,6 +1677,161 @@ upward across the chart when it wraps to multiple rows.
 
 ---
 
+## Multi-node deployment: GPU node + L3.5 memory node
+
+When the KV cache spills to a remote store, the evidence is split across hosts:
+the engine, GPUs and local NVMe are on the GPU node, and the store, its DRAM/CXL
+and its SSD are on the memory node. AMOprof runs on **both** hosts, and two data
+sources feed one `amoprof analyze`:
+
+* **Prometheus**: every host's exporters are scraped into **one** Prometheus, so
+  all series share one clock. This is what makes cross-host correlation valid.
+* **A local run directory**: `metrics_run_*/raw/*.csv` and `summary.json`,
+  written on the host that ran `amoprof collect` or `amoprof service`.
+  `--prefer local|prometheus` decides which one wins when both carry the same
+  metric.
+
+The example has a **GPU node** (SGLang + HiCache: L1 HBM, L2 host DRAM, L3 local
+NVMe) and a **memory node** (no GPU: the Mooncake L3.5 store on DRAM + CXL
+memory and an SSD tier). Replace `GPU_NODE` and `MEM_NODE` with your hostnames.
+The ports are the usual ones: SGLang on `:30000`, the AMOprof service on `:9101`,
+and the Mooncake exporter on `:9003`.
+
+### Deployment with Prometheus (service mode)
+
+![AMOProf service-mode deployment: GPU node and memory node, both scraped by one Prometheus](docs/diagrams/amoprof_deploy_prometheus.svg)
+
+Each node runs `amoprof service`. Its collectors read every layer of that host:
+engine, GPU, DRAM/CXL, OS/CPU, NVMe and network. The service publishes each
+cycle on `:9101/metrics`. Prometheus scrapes both services, plus the engine's
+own `/metrics` and the Mooncake exporter, on one schedule. Every series then
+shares one clock, which is what makes cross-host correlation valid. The RDMA
+link is the KV data path that the telemetry describes. On the memory node the GPU and
+engine layers are not started; a collector that cannot start is recorded as
+absent and never reported as zero.
+
+### Deployment with local collection
+
+![AMOProf local collection: amoprof collect writes a run directory on each node](docs/diagrams/amoprof_deploy_local.svg)
+
+`amoprof collect` runs once per experiment and stops on `--duration-s`,
+`--until-idle`, `--stop-file`, `--stop-url` or Ctrl-C. It writes
+`metrics_run_*/raw/*.csv` and `summary.json` on the host it ran on, with no
+Prometheus needed. The Mooncake exporter is a Prometheus target, so local
+collection does not include the store's own counters.
+
+### Analysis and report generation
+
+![AMOProf analysis: Prometheus or a local run directory feed amoprof analyze, which renders the combined report](docs/diagrams/amoprof_analyze_flow.svg)
+
+`amoprof analyze` runs the same pipeline whatever the source:
+
+* **Prometheus** gives the cross-host view: the GPU node and the memory node on
+  one clock (`--prom-instance`, `--l35-instance`, `--l35-storage-instance`).
+* **A local run directory** (`--run-dir`) gives full-resolution detail for the
+  node that collected it, including blktrace/LBA tables that a Prometheus-fetched
+  run never sees.
+* **Both together:** pass both and set `--prefer local|prometheus` to pick the
+  winner when both carry a metric.
+
+The memory node's own run directory is not an `analyze` input. Reach the memory node
+through Prometheus.
+
+In the diagrams, `*` marks an opt-in collector and `†` a PID-scoped one
+(`--pid`), which attaches to a local engine only. PNG copies for slides are in
+`docs/diagrams/`.
+
+### Collectors by layer and host
+
+The layer names match the A1–A5 report sections (see
+[What is registered today](#what-is-registered-today)). **on** = runs by
+default; **opt-in** = needs the flag shown; **–** = not applicable on that host.
+
+| Layer | Collector | What it measures | GPU node | Memory node |
+|---|---|---|---|---|
+| A5 app | `sglang` | engine `/metrics`: KV movement per tier, TTFT/TPOT, queue, cache hit | opt-in `--sglang-port` | – |
+| A5 app | `perf`, `bpf` | PID-scoped CPU counters, uprobes | opt-in `--pid` | – |
+| A4 GPU/HBM | `gpu`, `nvlink_pcie` | utilisation, HBM used, NVLink/PCIe traffic | on | – (no GPU) |
+| A4 GPU/HBM | `nsys` | Nsight Systems trace | opt-in `--enable-nsys` | – |
+| A3 DRAM/CPU/NIC | `dram` | DRAM capacity and use (`/proc/meminfo`), not bandwidth | on | on |
+| A3 DRAM/CPU/NIC | `pcm` / `amduprof_pcm` | DRAM bandwidth from the PMU; `amduprof_pcm` also reports **CXL** read/write separately | opt-in `--enable-dram --dram-tool auto` | opt-in; the DRAM vs CXL split needs the AMD uProf backend (`amduprof_pcm`) |
+| A3 DRAM/CPU/NIC | `cpu` | `/proc/stat` utilisation, iowait, steal, per core | on | on (busiest core vs all-core average) |
+| A3 DRAM/CPU/NIC | `network` | NIC/IB PHY counters, link speed, TCP retransmits | on | on (the RDMA link to the GPU node) |
+| A2 block/NVMe | `iostat`, `nvme_driver`, `queue_depth_sysfs`, `biolatency` | bandwidth, IOPS, queue depth, latency per `--ssd-device` | on (local L3 NVMe) | on (the store's SSD tier) |
+| A2 block/NVMe | `blktrace`, `biosnoop` | per-request I/O: size, LBA, latency, per-PID | opt-in `--enable-blktrace` / `--enable-biosnoop` | opt-in `--enable-blktrace` |
+| A1 SSD | `smart`, `ssd_hw` | SMART, device health and endurance | on | on |
+| HOST_OS | `vmstat`, `swap_storm`, `discard`, `power` | swap and page faults, TRIM, system power | on | on |
+| outside AMOprof | DCGM exporter, node_exporter | standard exporters, scraped by the same Prometheus | optional | node_exporter recommended: fills `node_disk_*` gaps and never overwrites live data |
+| outside AMOprof | Mooncake master exporter | L3.5 capacity, keys, hit bytes by tier, promotion | – | on (job `mooncake`) |
+
+### Commands
+
+```bash
+# 1. GPU node: collector service next to SGLang
+sudo amoprof service \
+  --metrics-port 9101 --metrics-host 0.0.0.0 \
+  --collectors gpu,dram,cpu,network,vmstat,iostat,nvme_driver,smart \
+  --enable-dram --dram-tool auto \
+  --ssd-device /dev/nvmeXn1 \
+  --sglang-host 127.0.0.1 --sglang-port 30000 \
+  --model-path google/gemma-4-31B-it \
+  --output-dir ./amoprof_results
+#    or, for one bounded run with a local run directory:
+#    sudo amoprof collect --duration-s 1800 --sglang-port 30000 \
+#      --ssd-device /dev/nvmeXn1 --enable-dram --dram-tool auto \
+#      --output-dir ./amoprof_results
+
+# 2. Memory node: the store's DRAM/CXL, CPU, NIC and SSD
+#    (auto picks the platform's PMU tool; only AMD uProf splits out CXL)
+sudo amoprof service \
+  --metrics-port 9101 --metrics-host 0.0.0.0 \
+  --collectors dram,cpu,network,vmstat,iostat,nvme_driver,smart \
+  --enable-dram --dram-tool auto \
+  --ssd-device /dev/nvmeYn1 \
+  --output-dir ./amoprof_results
+
+# 3. Prometheus: scrape both hosts into ONE server
+#    GPU_NODE:30000 (job sglang), GPU_NODE:9101 (amoprof),
+#    MEM_NODE:9003 (job mooncake), MEM_NODE:9101 (amoprof),
+#    plus node_exporter :9100 / DCGM where installed.
+#    Check what landed:
+amoprof analyze --prometheus http://PROM_HOST:9090 --list-targets
+
+# 4. Analyze: local run dir + Prometheus, both nodes in one report
+amoprof analyze \
+  --run-dir ./amoprof_results/metrics_run_YYYYMMDD_HHMMSS \
+  --prometheus http://PROM_HOST:9090 \
+  --start 2026-12-01T18:00:00Z --end 2026-12-01T18:40:00Z --prom-step 15 \
+  --prefer local \
+  --prom-instance GPU_NODE:30000 \
+  --l35-instance MEM_NODE:9003 --l35-job mooncake \
+  --l35-storage-instance MEM_NODE:9101 \
+  --l35-nvme-device nvmeYn1 \
+  --model-path google/gemma-4-31B-it \
+  --setup-details setup_details.json \
+  --output-dir ./results --combined-report
+```
+
+Leave out `--run-dir` to build a Prometheus-only report. Leave out `--prometheus`
+to analyze the GPU node's local directory alone, without the memory node.
+Replace the `nvmeX`/`nvmeY` placeholders with the devices that hold the L3 file
+store and the store's SSD tier. `--l35-nvme-device` scopes the memory node's
+`node_disk_*` queries to that one device; without it they are averaged over every
+NVMe namespace on the host. The analyze log confirms the selectors it used:
+
+```
+L3.5 selector (explicit): {job="mooncake", instance="MEM_NODE:9003"}
+L3.5 exporter publishes N metric(s) under that selector
+Tier chart data — L2 (DRAM BW): yes | L3 (NVMe): yes
+```
+
+The sections below cover the single-store details:
+[Monitoring an L3.5 tier — worked example](#monitoring-an-l35-tier-worked-example),
+[CXL memory on the L3.5 node](#cxl-memory-on-the-l35-node), and
+[Correlating token activity against the L3.5 node](#correlating-token-activity-against-the-l35-node).
+
+---
+
 ## Monitoring an L3.5 tier — worked example
 
 A GPU node serving SGLang with Mooncake as the remote KV store, where the
