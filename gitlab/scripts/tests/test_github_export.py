@@ -1,5 +1,6 @@
 """gitlab/scripts/github-export.sh: the history for GitHub, without large files and without e-mail addresses in the
-commit messages, with the optional REPLACE_TEXT rules applied to the files, and the same every time."""
+commit messages, with the optional REPLACE_TEXT, REPLACE_MESSAGE, MAILMAP and STRIP_BLOB_IDS files applied, and the
+same every time."""
 
 import os
 import shutil
@@ -91,11 +92,38 @@ class GitHubExportTest(TempDirTestCase):
         self.export("plain")
         self.assertEqual(head("one", "main~2"), head("plain", "main~2"))
 
-    def test_a_missing_replace_text_file_is_refused(self):
-        result = sh(EXPORT, str(self.src), "main", str(self.tmp / "out"), check=False,
-                    env=self.env(FILTER_REPO=FILTER_REPO, REPLACE_TEXT=str(self.tmp / "missing.txt")))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("REPLACE_TEXT file", result.stderr)
+    def test_message_rules_mailmap_and_stripped_blobs(self):
+        self.commit({"host.txt": "build on build01.internal.example\n", "c.txt": "c\n"},
+                    "Build on build01.internal.example\n\nReported by ops@build01.internal.example")
+        blob = self.git("rev-parse", "main:host.txt")
+        (self.tmp / "messages.txt").write_text("regex:build01\\.internal\\.example==>testhost.domain.com\n")
+        (self.tmp / "mailmap.txt").write_text("Author <author@domain.com> Author <author@samsung.com>\n")
+        (self.tmp / "blobs.txt").write_text(blob + "\n")
+        # Relative paths, as the export runs in another directory.
+        env = self.env(FILTER_REPO=FILTER_REPO, MAX_FILE_SIZE="2K", REPLACE_MESSAGE="messages.txt",
+                       MAILMAP="mailmap.txt", STRIP_BLOB_IDS="blobs.txt")
+        for out in ("one", "two"):
+            sh(EXPORT, str(self.src), "main", str(self.tmp / out), cwd=self.tmp, env=env)
+        messages = self.log("one")
+        self.assertIn("Build on testhost.domain.com\n", messages)
+        # The address rules run first, so a host in an address goes with the address.
+        self.assertIn("Reported by [e-mail removed]", messages)
+        self.assertEqual(set(self.log("one", fmt="%an <%ae> %cn <%ce>").splitlines()),
+                         {"Author <author@domain.com> Author <author@domain.com>"})
+        files = sh("git", "ls-tree", "-r", "--name-only", "main", cwd=self.tmp / "one").stdout.split()
+        self.assertEqual(files, ["a.txt", "b.txt", "c.txt"])
+        head = lambda out: sh("git", "rev-parse", "main", cwd=self.tmp / out).stdout.strip()
+        self.assertEqual(head("one"), head("two"))
+        # No refs that map the source commits to the exported ones.
+        self.assertEqual(sh("git", "for-each-ref", "refs/replace", cwd=self.tmp / "one").stdout, "")
+
+    def test_a_missing_rules_file_is_refused(self):
+        for var in ("REPLACE_TEXT", "REPLACE_MESSAGE", "MAILMAP", "STRIP_BLOB_IDS"):
+            with self.subTest(var):
+                result = sh(EXPORT, str(self.src), "main", str(self.tmp / "out"), check=False,
+                            env=self.env(FILTER_REPO=FILTER_REPO, **{var: str(self.tmp / "missing.txt")}))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{var} file", result.stderr)
 
     def test_existing_out_is_refused(self):
         (self.tmp / "out").mkdir()
