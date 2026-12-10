@@ -97,7 +97,7 @@ def test_l1l2_run_reports_no_l3_tier(tmp_path):
     assert "consider adding an L3 tier" in txt
     assert "L3 ACTIVITY · NONE OBSERVED" not in html
     assert "re-run with a larger context" not in html
-    tier = re.search(r"Inference Cache Tier</b>: ([^<]+)", html)
+    tier = re.search(r"Inference Cache Tier \(KV Pool\)</b>: ([^<]+)", html)
     assert tier and "L3" not in tier.group(1)
 
 

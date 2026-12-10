@@ -12,6 +12,7 @@ from the raw run directory and is intentionally small, fast, and readable.
 """
 from __future__ import annotations
 
+import contextvars
 import csv
 import html as _html
 import json
@@ -72,6 +73,7 @@ try:
         _amoprof_parse_launch_arg,
         _amoprof_missing,
         _amoprof_augment_setup_from_launch,
+        setup_display_value,
         _amoprof_storage_label_cleanup,
         _pct_ts_latency_ms,
         resolve_page_size,
@@ -82,6 +84,7 @@ except Exception:  # direct-script fallback
         compute_cache_hit_kpis, compute_l35_kpis,
         _read_json, _safe_float, _amoprof_resolve_raw_dir,
         _amoprof_parse_launch_arg, _amoprof_missing, _amoprof_augment_setup_from_launch,
+        setup_display_value,
         _amoprof_storage_label_cleanup,
         _pct_ts_latency_ms,
         resolve_page_size,
@@ -1598,12 +1601,15 @@ try:
         window_counter_series as _k_window_counter_series,
         summarise_rank_rules as _k_summarise_rank_rules,
         token_reuse_density as _k_token_reuse_density,
+        token_reuse_inputs as _k_token_reuse_inputs,
         gb_from_bytes as _k_gb_from_bytes, kb_from_bytes as _k_kb_from_bytes,
         collector_gb as _k_collector_gb,
         gb_from_mib as _k_gb_from_mib, gb_from_kib as _k_gb_from_kib,
         gb_from_gib as _k_gb_from_gib,
         mb_from_bytes as _k_mb_from_bytes, GIB_TO_GB as _K_GIB_TO_GB,
         resolve_gpu_hbm as _resolve_gpu_hbm,
+        gpu_rows_from_csv as _k_gpu_rows_from_csv,
+        gpu_hbm_bandwidth_gbs as _k_gpu_hbm_bw,
         resolve_hbm_breakdown as _k_resolve_hbm_breakdown,
         lagged_pearson as _k_lagged_pearson,
         partial_pearson as _k_partial_pearson,
@@ -1631,12 +1637,15 @@ except Exception:  # pragma: no cover - standalone/bundled execution
         window_counter_series as _k_window_counter_series,
         summarise_rank_rules as _k_summarise_rank_rules,
         token_reuse_density as _k_token_reuse_density,
+        token_reuse_inputs as _k_token_reuse_inputs,
         gb_from_bytes as _k_gb_from_bytes, kb_from_bytes as _k_kb_from_bytes,
         collector_gb as _k_collector_gb,
         gb_from_mib as _k_gb_from_mib, gb_from_kib as _k_gb_from_kib,
         gb_from_gib as _k_gb_from_gib,
         mb_from_bytes as _k_mb_from_bytes, GIB_TO_GB as _K_GIB_TO_GB,
         resolve_gpu_hbm as _resolve_gpu_hbm,
+        gpu_rows_from_csv as _k_gpu_rows_from_csv,
+        gpu_hbm_bandwidth_gbs as _k_gpu_hbm_bw,
         resolve_hbm_breakdown as _k_resolve_hbm_breakdown,
         lagged_pearson as _k_lagged_pearson,
         partial_pearson as _k_partial_pearson,
@@ -3154,6 +3163,42 @@ def _amoprof_exec_svg_bucket_scatter(sg_path,
     )
 
 
+# Backing tiers the deployment being reported does not have: a subset of
+# {"L3", "L3.5"}, or None outside build_executive_summary_html.  Set there once
+# the L3 backend is resolved, and read by _amoprof_exec_svg_tier_occupancy.
+_EXEC_HIDDEN_TIERS: "contextvars.ContextVar[frozenset | None]" = contextvars.ContextVar(
+    "amoprof_exec_hidden_tiers", default=None)
+
+
+def _exec_hidden_tiers(has_l3: bool, has_l35: bool) -> frozenset:
+    """Tiers to leave out of the executive summary.  With no L3 backend there
+    is neither tier; with a local L3 only, the L3.5 (memory node) tier."""
+    if not has_l3:
+        return frozenset({"L3", "L3.5"})
+    if not has_l35:
+        return frozenset({"L3.5"})
+    return frozenset()
+
+
+def _exec_tier_label_hidden(label: str, hidden: "frozenset | None") -> bool:
+    """True when a tile / finding / card / series label names a hidden tier."""
+    if not hidden:
+        return False
+    s = str(label or "").lstrip()
+    if "L3.5" in hidden and s.startswith("L3.5"):
+        return True
+    return "L3" in hidden and re.match(r"L3(?![\d.])", s) is not None
+
+
+def _exec_tier_series_hidden(item: dict, hidden: frozenset) -> bool:
+    # Series keyed "L3.5" also carry the backing-tier device on a local-L3
+    # run, labelled "L3 local SSD …" through _TIER_NODE, so with L3 present a
+    # series is dropped only when its label names the memory node itself.
+    if "L3" in hidden and str(item.get("tier", "")) in ("L3", "L3.5"):
+        return True
+    return _exec_tier_label_hidden(item.get("label", ""), hidden)
+
+
 def _amoprof_exec_svg_tier_occupancy(series: list, width: int = 760,
                                      height: int = 320,
                                      window: "tuple | None" = None,
@@ -3183,6 +3228,14 @@ def _amoprof_exec_svg_tier_occupancy(series: list, width: int = 760,
                   if x.get("v") and any(q == q for q in x["v"])]
     else:
         series = [x for x in series if x.get("v") and any(q > 0 for q in x["v"])]
+    # Series for a backing tier this deployment does not have (see
+    # _exec_tier_series_hidden) are dropped here, at the one renderer every
+    # tiered chart goes through; a chart left with nothing is not drawn.
+    _hidden = _EXEC_HIDDEN_TIERS.get()
+    if _hidden is not None:
+        series = [x for x in series if not _exec_tier_series_hidden(x, _hidden)]
+        if "L3.5" in _hidden:
+            title = title.replace(" (L2 + L3.5)", " (L2)")
     if not series:
         return ""
     L, R, T, B = 62, 200, 34, 44
@@ -3858,8 +3911,10 @@ def _src_block_from_series(series, note: str = "") -> str:
     would be worse than omitting it.  Returns "" when none carry provenance,
     so the chart renders exactly as before.
     """
+    _hidden = _EXEC_HIDDEN_TIERS.get()
     _rows = [(_s.get("label") or _s.get("tier") or "", ) + tuple(_s["src"])
-             for _s in (series or []) if _s.get("src")]
+             for _s in (series or []) if _s.get("src")
+             and not (_hidden and _exec_tier_series_hidden(_s, _hidden))]
     if not _rows:
         return ""
     return _amoprof_src_block(_rows, note=note)
@@ -4182,6 +4237,11 @@ def _amoprof_fmt_tokens(v: float) -> str:
 
 
 
+# A window can catch backups or prefetches of KV computed just before it
+# starts; beyond 10% over its reference a counter is not physical.
+_KV_BOUND_SLACK = 1.10
+
+
 def _kv_token_delta(raw_dir, candidates) -> "float | None":
     """Window delta of a KV-movement token counter, counted once across ranks.
 
@@ -4197,11 +4257,27 @@ def _kv_token_delta(raw_dir, candidates) -> "float | None":
     _t = _k_counter_total([_r[1]])
     return float(_t["total"]) if _t["present"] else 0.0
 
-def build_executive_summary_html(raw_dir: Path, run_label: str = "",
+
+def build_executive_summary_html(*args, **kwargs) -> str:
+    # The hidden-tier context set while the summary is built must not leak
+    # into charts rendered afterwards in the same thread.
+    _token = _EXEC_HIDDEN_TIERS.set(None)
+    try:
+        return _build_executive_summary_html(*args, **kwargs)
+    finally:
+        _EXEC_HIDDEN_TIERS.reset(_token)
+
+
+def _build_executive_summary_html(raw_dir: Path, run_label: str = "",
                                   interactive_figures: "dict | None" = None,
                                   static_kpi_overrides: "dict | None" = None,
-                                  net_iface: str = "") -> str:
+                                  net_iface: str = "",
+                                  end_report_tab: bool = True) -> str:
     """Generate a self-contained executive summary HTML page from a run's raw/ directory.
+
+    `end_report_tab` says whether the combined report carries an End Report
+    tab, so the deep-dive pointer either sends the reader there or says how
+    to add it (--endreport).
 
     Reads sglang_summary.json, gpu_summary.json, summary.json, setup_details.json,
     and blktrace distribution CSVs to produce:
@@ -4730,6 +4806,15 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
     # exporter answered; only the backend class says the tier is in use.
     has_l35 = bool(has_l3) and str(l3_backend_class).lower() in (
         "remote_mooncake", "remote_storage")
+    # Charts, tiles, findings and cards for a tier the deployment does not
+    # have are left out of the summary rather than rendered empty or, worse,
+    # filled from an unrelated device (the GPU host's own NVMe stands in for
+    # the memory node's disk when no L3.5 storage file exists).
+    _hidden_tiers = _exec_hidden_tiers(has_l3, has_l35)
+    _EXEC_HIDDEN_TIERS.set(_hidden_tiers)
+
+    def _tier_hidden(label: str) -> bool:
+        return _exec_tier_label_hidden(label, _hidden_tiers)
     ctx_len   = _pick(setup, ["Context length","context_length","max_model_len","ctx_len","max_seq_len","context"], "?")
     # No default: "1" was printed as the run's page size whenever setup and
     # launch command were both silent, which is a claim, not an unknown.
@@ -5360,8 +5445,24 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
     elif _safe_float(_gpu_cfg.get("hbm_per_gpu_gb", 0)) > 0:
         hbm_total = _k_gb_from_gib(_safe_float(_gpu_cfg["hbm_per_gpu_gb"]))
 
+    # gpu_summary's mean covers every GPU on the node; the tile counts only
+    # the serving ones, so their own mean is the per-GPU figure (shared rule,
+    # metric_kernels.serving_gpu_hbm).
+    _gpu_rows_all = _k_gpu_rows_from_csv(raw_dir / "gpu_timeseries.csv")
+    _hbm_serving = _resolve_gpu_hbm(gpu, setup, _gpu_cfg, gpu_rows=_gpu_rows_all)
+    if _hbm_serving.get("serving_gpu_idx") and _hbm_serving["per_gpu_used_gb"] > 0:
+        hbm_gb = _hbm_serving["per_gpu_used_gb"]
+    _hbm_serving_note = (
+        f"serving GPU(s) {_hbm_serving['serving_gpu_idx']} of {_hbm_serving['gpus_present']}"
+        if _hbm_serving.get("gpus_present", 0) > len(_hbm_serving.get("serving_gpu_idx") or [])
+        else "")
+
     hbm_used_total_gb = hbm_gb * active_gpu_count if hbm_gb > 0 else 0.0
     hbm_total_all_gpus_gb = hbm_total * active_gpu_count if hbm_total > 0 else 0.0
+    # Filled by the HBM composition chart below; the L1 HBM tile reuses it so
+    # its "KV pool + weights + other" split cannot disagree with the chart.
+    _hbm_bd: dict = {}
+    _l1_pool = 0.0          # the cache-tier line's L1 KV pool, reused by the tile
     gpu_count = active_gpu_count
     if hbm_total_all_gpus_gb > 0 and hbm_used_total_gb > 0:
         # Clamp: HBM used cannot physically exceed total capacity; if we still
@@ -5829,6 +5930,10 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                  Recommended for every finding so non-technical readers can
                  skim the findings list without an engineering glossary.
         """
+        # A finding that reports the tier as not configured explains its
+        # absence, so it is kept even though it names a hidden tier.
+        if _tier_hidden(tag) and not str(tag).rstrip().endswith("NOT CONFIGURED"):
+            return ""
         plain_html = (
             f'<div class="fi-plain" style="margin:4px 0 6px;color:#f1f5f9;'
             f'font-size:13.5px;line-height:1.5">{plain}</div>' if plain else ""
@@ -6030,11 +6135,21 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         l2_dram_capacity_source = l2_dram_capacity_via_ratio
 
     try:
+        # The summary first; else the gauges in the timeseries -- the ones the
+        # "L2 KV utilization" tile beside this reads.  Without the fallback a
+        # run whose summary lacked them sized L2 by the host's whole DRAM and
+        # read "0% full" beside a 51% utilization of the same pool.
+        def _l2_ts(_name, _stat):
+            return _safe_float(_ts_col(sglang_ts, _name).get(_stat, 0), 0)
+        _l2_used_tok_in = (_safe_float(_pick(sglang, [
+            "hicache_host_used_tokens", "sglang_hicache_host_used_tokens"], 0), 0)
+            or _l2_ts("hicache_host_used_tokens", "mean"))
+        _l2_total_tok_in = (_safe_float(_pick(sglang, [
+            "hicache_host_total_tokens", "sglang_hicache_host_total_tokens"], 0), 0)
+            or _l2_ts("hicache_host_total_tokens", "max"))
         _l2res = _k_resolve_l2(
-            hicache_used_tokens=_safe_float(_pick(sglang, [
-                "hicache_host_used_tokens", "sglang_hicache_host_used_tokens"], 0), 0),
-            hicache_total_tokens=_safe_float(_pick(sglang, [
-                "hicache_host_total_tokens", "sglang_hicache_host_total_tokens"], 0), 0),
+            hicache_used_tokens=_l2_used_tok_in,
+            hicache_total_tokens=_l2_total_tok_in,
             kv_bytes_per_token_kb=_safe_float(kv_bytes_tok_kb, 0),
             hicache_total_gb=_safe_float(hicache_total_gb, 0),
             # The resolver's --hicache-ratio branch was unreachable from here:
@@ -6045,6 +6160,7 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                 "HiCache ratio", "hicache_ratio", "hi_cache_ratio", default=0.0),
             kv_pool_tokens=_safe_float(_pick(sglang, [
                 "max_total_num_tokens", "sglang_max_total_num_tokens"], 0), 0)
+                or _l2_ts("max_total_num_tokens", "max")
                 or _safe_float(_pick(setup, ["max_total_num_tokens"], 0), 0),
             host_dram_total_gb=0.0)
         if _l2res.get("used_gb", 0) > 0:
@@ -6834,6 +6950,31 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                 f"({_v_d:,.0f}) — sglang_generation_tokens_total is not "
                 f"exported here; this counter reads below the output token "
                 f"count, so decode is a lower bound")
+    # One definition report-wide (metric_kernels.token_reuse_inputs): the
+    # realtime counters, the same family as Token_Reuse_Density's numerator
+    # and the End Report's figure.  Δprompt − Δcached above (per-request
+    # counters, counted at completion) is the fallback for an engine that does
+    # not export realtime_tokens_total{mode=prefill_compute}; mixing the two
+    # families printed 5,954,727 and 4,866,812 reused tokens/GB for one run.
+    _kvg_tri: dict = {}
+    try:
+        import csv as _csv_kvg
+        _kvg_csv = _first_existing(raw_dir, ["sglang_timeseries.csv"])
+        if _kvg_csv:
+            with open(_kvg_csv, encoding="utf-8", errors="replace", newline="") as _fh_kvg:
+                _kvg_tri = _k_token_reuse_inputs(list(_csv_kvg.DictReader(_fh_kvg)))
+    except Exception:
+        _kvg_tri = {}
+    _kvg_realtime = bool(_kvg_tri.get("present"))
+    if _kvg_realtime:
+        _kvg_cached = _kvg_tri["reused"]
+        _kvg_prompt = _kvg_tri["reused"] + _kvg_tri["computed"]
+        _kvg_prompt_src = ""
+        # Output from generation_tokens_total; without it the realtime decode
+        # fallback above (same counter, already labelled a lower bound) stands.
+        if _kvg_tri["output_src"].startswith("Δsglang_generation") and _kvg_tri["output"] > 0:
+            _kvg_decode = _kvg_tri["output"]
+            _kvg_decode_src = ""
     _kvg_recomp = max(0.0, _kvg_prompt - _kvg_cached)
     _kvg_new_tok = _kvg_recomp + _kvg_decode
     # What the run would have had to compute with no cache at all. The ratio
@@ -6924,23 +7065,61 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         def _times(a, b):
             return f"{a / b:.1f}×" if b > 0 else "n/a"
 
+        # Physical bounds.  A token's KV is backed up only after it is
+        # computed, and prefetch serves reused prompt tokens, so neither
+        # counter can exceed its reference by more than window-edge slack.  A
+        # TP=8 run printed backups at 735.7% of the KV generated and prefetch
+        # at 201.2% of reuse: per-rank counters summed, eight times over.  A
+        # counter past its bound is reported as inconsistent, never as a ratio.
+        _tp_n = int(tp_count) if tp_count and tp_count > 1 else 0
+        _rank_rules = (sglang.get("kv_rank_rules") or {}) if isinstance(sglang, dict) else {}
+
+        def _over(val, ref):
+            return ref > 0 and val > ref * _KV_BOUND_SLACK
+
+        def _bound_note(val, ref, what):
+            r = val / ref
+            tp_hint = ""
+            if _tp_n and abs(r / _tp_n - 1) <= 0.15:
+                tp_hint = (f" The excess is {r:.2f}× — close to TP={_tp_n}, the signature of the "
+                           f"{_tp_n} per-rank counters being added up; counted once it would be "
+                           f"{val / _tp_n:,.0f} tokens = {_pct(val / _tp_n, ref)}.")
+            return (f"<strong>more than the {ref:,.0f} {what} ({r:.2f}×), which the counter "
+                    f"cannot reach</strong>, so it is not interpreted here.{tp_hint}")
+
+        def _rule_txt(metric):
+            rr = _rank_rules.get(metric) or []
+            return "; ".join(x.get("reason", "") for x in rr if x.get("rule") != "single")
+
+        _bk_over = _over(_bk_t, _kv_generated)
+        _pf_over = _over(_pf_t, _reused)
+        _rules_seen = "; ".join(dict.fromkeys(
+            t for t in (_rule_txt("sglang_backuped_tokens_total"),
+                        _rule_txt("sglang_prefetched_tokens_total")) if t))
+
         findings_items.append(finding(
             f"{_tier} ACTIVITY · {_tier_long.split(' ', 1)[1].strip('()').upper() if ' ' in _tier_long else 'BACKING TIER'}",
-            (f'Window totals from SGLang HiCache counters (one count per token; TP ranks are not '
-             f'double-counted). KV generated in the run = {_computed:,.0f} computed prompt + '
+            (f'Window totals from SGLang HiCache counters'
+             + (f' (ranks: {_html.escape(_rules_seen)})' if _rules_seen else '')
+             + f'. KV generated in the run = {_computed:,.0f} computed prompt + '
              f'{_output:,.0f} output tokens = <strong>{_kv_generated:,.0f} tokens</strong> '
              f'(≈ {_kv_gen_gb:,.1f} GB at {_k_kb_from_bytes(kv_bytes_tok_kb * 1024):.0f} KB/token).'
              f'<ul style="margin:6px 0 0 18px;padding:0">'
-             f'<li><strong>Backed up to {_tier}:</strong> {_bk_t:,} tokens = '
-             f'<strong>{_pct(_bk_t, _kv_generated)} of the KV generated</strong>. '
-             + ('Close to 100% means write-through: nearly every new KV block is copied to '
-                f'{_tier}, which costs {_tier} write bandwidth whether or not it is reused.'
-                if _kv_generated > 0 and _bk_t / _kv_generated > 0.8 else
-                f'Only part of the new KV reaches {_tier}; the rest is dropped on eviction.')
+             f'<li><strong>Backed up to {_tier}:</strong> {_bk_t:,} tokens '
+             + (f'— {_bound_note(_bk_t, _kv_generated, "KV tokens generated")}'
+                if _bk_over else
+                f'= <strong>{_pct(_bk_t, _kv_generated)} of the KV generated</strong>. '
+                + ('Close to 100% means write-through: nearly every new KV block is copied to '
+                   f'{_tier}, which costs {_tier} write bandwidth whether or not it is reused.'
+                   if _kv_generated > 0 and _bk_t / _kv_generated > 0.8 else
+                   f'Only part of the new KV reaches {_tier}; the rest is dropped on eviction.'))
              + '</li>'
-             f'<li><strong>{_tier} value-add — prefetched from {_tier}:</strong> {_pf_t:,} tokens = '
-             f'<strong>{_pct(_pf_t, _reused)} of the {_reused:,.0f} reused (cache-hit) prompt tokens</strong>, '
-             f'i.e. prefill that {_tier} saved from recompute. '
+             f'<li><strong>{_tier} value-add — prefetched from {_tier}:</strong> {_pf_t:,} tokens '
+             + (f'— {_bound_note(_pf_t, _reused, "reused (cache-hit) prompt tokens")} '
+                if _pf_over else
+                f'= <strong>{_pct(_pf_t, _reused)} of the {_reused:,.0f} reused (cache-hit) prompt tokens</strong>, '
+                f'i.e. prefill that {_tier} saved from recompute. ')
+             + f''
              f'The {_lb_t:,} L2→L1 load-back tokens are restores from host DRAM (L2), not from {_tier}: '
              f'they show how often KV evicted from HBM was still in L2 '
              f'({_times(_lb_t, _reused)} the reused tokens; above 1× means the same KV was restored more than once).</li>'
@@ -6961,9 +7140,17 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
              + (f'Per-IO latency, queue depth and hot-LBA regions of the local SSD need block telemetry: '
                 f're-collect with <code>--enable-blktrace</code> if they matter for sizing.'
                 if _is_local else '')),
-            plain=(f"{_tier_long}: {_bk_t:,} tokens backed up = {_pct(_bk_t, _kv_generated)} of the "
-                   f"{_kv_generated:,.0f} KV tokens generated; {_pf_t:,} prefetched from {_tier} = "
-                   f"{_pct(_pf_t, _reused)} of reused prompt tokens; {_lb_t:,} L2→L1 load-back are host-DRAM restores; "
+            plain=(f"{_tier_long}: {_bk_t:,} tokens backed up "
+                   + (f"— more than the {_kv_generated:,.0f} KV tokens generated, so the counter is inconsistent in this window"
+                      + (f" (≈ TP={_tp_n}× too high)" if _tp_n and abs(_bk_t / _kv_generated / _tp_n - 1) <= 0.15 else "")
+                      if _bk_over else
+                      f"= {_pct(_bk_t, _kv_generated)} of the {_kv_generated:,.0f} KV tokens generated")
+                   + f"; {_pf_t:,} prefetched from {_tier} "
+                   + (f"— more than the {_reused:,.0f} reused prompt tokens, so the counter is inconsistent"
+                      + (f" (≈ TP={_tp_n}× too high)" if _tp_n and abs(_pf_t / _reused / _tp_n - 1) <= 0.15 else "")
+                      if _pf_over else
+                      f"= {_pct(_pf_t, _reused)} of reused prompt tokens")
+                   + f"; {_lb_t:,} L2→L1 load-back are host-DRAM restores; "
                    f"{_ev_t:,} evicted = {_times(_ev_t, _prompt + _output)} the tokens processed. "
                    f"Token_Reuse_Density {_reuse_density:,.0f} reused tokens/GB KV "
                    f"({'good' if _reuse_density > 100 else 'limited'} fit for prefix acceleration).")))
@@ -7313,7 +7500,7 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         if dram_util_pct < 30:
             findings_items.append(finding(
                 "L2 DRAM",
-                f'CPU PMU reports {dram_total_bw:.1f} GB/s mean DRAM BW '                f'({dram_util_pct:.1f}% of {dram_peak_cap:.0f} GB/s peak) — '                f'<strong>not the bottleneck</strong>. Ample DRAM headroom exists '                f'to expand the L2 KV tier and absorb more L3 (local storage) traffic.',
+                f'CPU PMU reports {dram_total_bw:.1f} GB/s mean DRAM BW '                f'({dram_util_pct:.1f}% of {dram_peak_cap:.0f} GB/s peak) — '                f'<strong>not the bottleneck</strong>. Ample DRAM headroom exists '                f'to expand the L2 KV tier' + (' and absorb more L3 (local storage) traffic.' if has_l3 else '.'),
                 plain=(f"System RAM bandwidth is at {dram_util_pct:.0f}% of its capability — "
                        f"plenty of room to spare. Recommended: enlarge the in-RAM portion of "
                        f"the cache to reduce L3 (local storage) traffic.")))
@@ -7359,12 +7546,52 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         or _safe_float(_pick(sglang, ["hicache_host_used_tokens",
                                       "sglang_hicache_host_used_tokens"], 0), 0) > 0
         or _safe_float(_pick(setup, ["HiCache ratio", "hicache_ratio"], 0), 0) > 0)
+    def _compute_hbm_breakdown() -> dict:
+        """Weights / KV pool / remainder split, shared by the cache-tier line,
+        the HBM composition chart and the L1 HBM tile."""
+        # The server's own gauge first, as the cache-tier line reads it;
+        # summary-only, a run without the summary key drew no KV pool
+        # here while the tier line showed one.
+        _pool_tokens = (_safe_float(_ts_col(sglang_ts, "max_total_num_tokens").get("max", 0), 0)
+                        or _safe_float(_pick(sglang, ["max_total_num_tokens",
+                                                      "sglang_max_total_num_tokens"], 0), 0))
+        if _pool_tokens <= 0:
+            _pool_tokens = _safe_float(_pick(setup, ["max_total_num_tokens"], 0), 0)
+        _tok_usage = _safe_float(_pick(sglang, ["token_usage", "sglang_token_usage"], 0), 0)
+        _kv_used_tok = _safe_float(_pick(sglang, ["kv_used_tokens", "num_used_tokens"], 0), 0)
+        _w_dtype = 1 if "fp8" in str(_pick(setup, ["Quantization", "quantization",
+                                                   "dtype"], "")).lower() else 2
+        _params_b = _safe_float(_pick(setup, ["params_b", "Params B", "model_params_b"], 0), 0)
+        if _params_b <= 0:
+            # A size token in the model name is only usable if it is
+            # plausible against the device: "gpt-oss-120b" on 40 GB cards
+            # would otherwise draw a 120 GB weights band on a 40 GB GPU.
+            _m_size = re.search(r"(?<!\d)(\d+(?:\.\d+)?)\s*b(?![a-z])",
+                                str(_model_name or "").lower())
+            if _m_size:
+                _cand = _safe_float(_m_size.group(1), 0)
+                _per_gpu_w = _cand * (1 if _w_dtype == 1 else 2) / max(tp_count or 1.0, 1.0)
+                if 0 < _per_gpu_w <= _k_gb_from_gib(_safe_float(_gpu_cfg.get("hbm_per_gpu_gb", 0), 0)) or \
+                   (0 < _per_gpu_w <= 400):
+                    _params_b = _cand
+        _hbm_res = _resolve_gpu_hbm(gpu, setup, _gpu_cfg, gpu_rows=_gpu_rows_all)
+        return _k_resolve_hbm_breakdown(
+            hbm=_hbm_res, kv={"kb": kv_bytes_tok_kb},
+            max_total_tokens=_pool_tokens, token_usage=_tok_usage,
+            used_tokens=_kv_used_tok, params_b=_params_b,
+            weight_dtype_bytes=_w_dtype, tp_size=tp_count or 1.0)
+
+    try:
+        _hbm_bd = _compute_hbm_breakdown() or {}
+    except Exception:
+        _hbm_bd = {}
+
     if _enabled_truthy or (isinstance(cache_enabled, str) and "+" in cache_enabled) \
             or _tier_evidence:
         # Every KV-cache layer this run has, with the memory type behind it
         # and the capacity it holds for KV, so a report can be tied to its
         # configuration at a glance (e.g. L3.5 on DRAM vs DRAM + CXL):
-        #   Enabled · L1 (HBM: x GB) + L2 (DRAM: y GB) + L3 (NVMe SSD: z GB)
+        #   Enabled · L1 (HBM: p GB) + L2 (DRAM: y GB) + L3 (NVMe SSD: z GB)
         #             + L3.5 (DRAM: a GB + CXL: b GB + NVMe SSD: c GB)
         # Capacities are the KV allocation of each layer, in decimal GB.  The
         # hero stays vendor-neutral: the setup table names the backend.
@@ -7389,8 +7616,26 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                                                    "sglang_max_total_num_tokens"], 0), 0)
                      or _setup_gb("max_total_num_tokens"))
         _bpt = _safe_float(kv_bytes_tok_kb, 0) * 1024.0
-        _layers.append(f"L1 (HBM: {_gb(_k_gb_from_bytes(_pool_tok * _bpt))})"
-                       if _pool_tok > 0 and _bpt > 0 else "L1 (HBM)")
+        # The line is labelled "(KV Pool)": each tier shows the KV it holds.
+        # HBM in use and its breakdown (weights + KV pool + runtime) are on
+        # the L1 HBM tile, which carries the same KV pool figure.
+        #
+        # A nominal KV size (model not recognised, no config) turns a token
+        # count into GB by a guess: Qwen2.5-0.5B's 33 GB pool printed as
+        # 909 GB.  The pools are then given in tokens, which are measured,
+        # and no GB pool figure is handed to the HBM tile.
+        _kv_guess = str(_kv_resolution.get("source", "")).startswith("UNRESOLVED")
+
+        def _tok(n: float) -> str:
+            return f"{n / 1e6:,.2f}M tokens" if n >= 1e6 else f"{n:,.0f} tokens"
+        _l1_pool = (_k_gb_from_bytes(_pool_tok * _bpt)
+                    if _pool_tok > 0 and _bpt > 0 and not _kv_guess else 0.0)
+        if _l1_pool > 0:
+            _layers.append(f"L1 (HBM: {_gb(_l1_pool)})")
+        elif _pool_tok > 0:
+            _layers.append(f"L1 (HBM: {_tok(_pool_tok)})")
+        else:
+            _layers.append("L1 (HBM)")
 
         # L2: the HiCache host allocation — hicache_host_total_tokens x KV
         # bytes.  l2_dram_capacity_gb falls back to the whole host's DRAM when
@@ -7401,7 +7646,20 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         if _l2_gb > 0 or _gauge_max("hicache_host_used_tokens") > 0 or _safe_float(
                 _pick(sglang, ["hicache_host_used_tokens",
                                "sglang_hicache_host_used_tokens"], 0), 0) > 0:
-            _layers.append(f"L2 (DRAM: {_gb(_l2_gb)})" if _l2_gb > 0 else "L2 (DRAM)")
+            # From host tokens it is the HiCache KV pool, like every value on
+            # this "(KV Pool)" line; the fallback is the host's whole DRAM,
+            # which is not a pool, so it says so.  With a guessed KV size the
+            # pool is given in tokens.
+            if _kv_guess:
+                _layers.append(f"L2 (DRAM: {_tok(_l2_tok)})" if _l2_tok > 0 else "L2 (DRAM)")
+            else:
+                _layers.append((f"L2 (DRAM: {_gb(_l2_gb)})" if _l2_tok > 0 and _bpt > 0
+                                else f"L2 (DRAM: {_gb(_l2_gb)} host total)") if _l2_gb > 0 else "L2 (DRAM)")
+        if _kv_guess and (_pool_tok > 0 or _l2_tok > 0):
+            _kv_tier_note = (" [KV pools in tokens: KV bytes/token is not known for this model "
+                             "— pass --model-path for GB]")
+        else:
+            _kv_tier_note = ""
 
         # L3: local NVMe SSD on the GPU node.
         if not _remote and _be_cls != "none" and ((l3_fs_total_gb or 0) > 0 or str(_pick(setup, [
@@ -7449,7 +7707,7 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                 _l35 += (f" [setup DRAM + CXL {_gb(_split)} ≠ measured memory "
                          f"{_gb(_mem_gb)}]")
             _layers.append(_l35)
-        _cache_tier_label = "Enabled · " + " + ".join(_layers)
+        _cache_tier_label = "Enabled · " + " + ".join(_layers) + _kv_tier_note
     else:
         _cache_tier_label = (str(cache_enabled) if cache_enabled else "Disabled")
 
@@ -7491,7 +7749,7 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                                      + (f" ⚠ sources disagree: {page_sz_conflict}"
                                         if page_sz_conflict else "")),
         ("mem_fraction_static",      str(mem_frac)),
-        ("Inference Cache Tier",     _cache_tier_label),
+        ("Inference Cache Tier (KV Pool)", _cache_tier_label),
         ("L3 filesystem",            _fs_label_full),
         ("Collection window",        window_str),
     ]
@@ -7526,7 +7784,8 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         _shown.add(_norm)
 
     setup_html = "".join(
-        f'<tr><td class="td-key">{_html.escape(str(k))}</td>'        f'<td>{_html.escape(str(v)) if k != "Launch command" else f'<code>{_html.escape(str(v))}</code>'}</td></tr>'
+        f'<tr><td class="td-key">{_html.escape(str(k))}</td>'
+        f'<td>{_html.escape(setup_display_value(setup, k, v)) if k != "Launch command" else f"<code>{_html.escape(str(v))}</code>"}</td></tr>'
         for k, v in setup_rows_data
         if str(v) not in ("", "None", "unknown / unknown", "? / ?")
     )
@@ -8148,22 +8407,11 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         # Derived GB/s, only when the device model resolves to a known peak.
         # No guessing: an unrecognised GPU contributes no GB/s series rather
         # than a number derived from the wrong peak.
-        _HBM_PEAK_GBS = {
-            "a100-sxm4-40gb": 1555.0, "a100-pcie-40gb": 1555.0,
-            "a100-sxm4-80gb": 2039.0, "a100-pcie-80gb": 1935.0,
-            "h100-sxm5-80gb": 3350.0, "h100-pcie-80gb": 2000.0,
-            "h200": 4800.0, "h800": 3350.0, "a800": 2039.0,
-            "b200": 8000.0, "b100": 8000.0, "gb200": 8000.0,
-            "h20": 4000.0, "l40s": 864.0, "l40": 864.0,
-            "mi300x": 5300.0, "v100-sxm2-32gb": 900.0, "v100": 900.0,
-        }
-        _hbm_peak_gbs = 0.0
+        # One spec table (metric_kernels), shared with the End Report.
         try:
-            _gname = str(_gpu_cfg.get("gpu_name", "") or gpu_desc or "").lower().replace("nvidia ", "").strip()
-            for _k, _v in _HBM_PEAK_GBS.items():
-                if _k in _gname.replace(" ", "-"):
-                    _hbm_peak_gbs = _v
-                    break
+            _hbm_peak_gbs = _k_gpu_hbm_bw(
+                str(_gpu_cfg.get("gpu_name", "") or gpu_desc or ""),
+                _safe_float(_gpu_cfg.get("hbm_per_gpu_gb", 0)) or hbm_total)[0]
         except Exception:
             _hbm_peak_gbs = 0.0
         _hbm_bw_gbs_series = ([v / 100.0 * _hbm_peak_gbs for v in _hbm_bw_util_series]
@@ -8554,6 +8802,8 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         }
 
         def _layer_badge(layers: str) -> str:
+            layers = " · ".join(
+                _p for _p in str(layers or "").split(" · ") if not _tier_hidden(_p))
             if not layers:
                 return ""
             return ('<span style="display:inline-block;margin-left:8px;padding:1px 7px;'
@@ -8574,6 +8824,11 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
             # the distribution card is open by default; the rest expand on
             # demand.  It also means each card's <summary> is picked up by the
             # tab section dropdown, which already collects `details > summary`.
+            # Prefetch (L3→L2) and backup (L2→L3) are movement to and from the
+            # backing tier, so their cards go with it.
+            if _tier_hidden(title) or ("L3" in _hidden_tiers and re.match(
+                    r"(Prefetch|Backup)\s*→", str(title))):
+                return ""
             return (
                 f'<details class="corr-card"{" open" if expanded else ""} '
                 'data-amoprof-section="1" '
@@ -9285,33 +9540,8 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         # weights are fixed, the KV pool is a configuration choice, and only
         # the occupied part of that pool moves with load.
         try:
-            _pool_tokens = _safe_float(_pick(sglang, ["max_total_num_tokens",
-                                                      "sglang_max_total_num_tokens"], 0), 0)
-            if _pool_tokens <= 0:
-                _pool_tokens = _safe_float(_pick(setup, ["max_total_num_tokens"], 0), 0)
-            _tok_usage = _safe_float(_pick(sglang, ["token_usage", "sglang_token_usage"], 0), 0)
-            _kv_used_tok = _safe_float(_pick(sglang, ["kv_used_tokens", "num_used_tokens"], 0), 0)
-            _w_dtype = 1 if "fp8" in str(_pick(setup, ["Quantization", "quantization",
-                                                       "dtype"], "")).lower() else 2
-            _params_b = _safe_float(_pick(setup, ["params_b", "Params B", "model_params_b"], 0), 0)
-            if _params_b <= 0:
-                # A size token in the model name is only usable if it is
-                # plausible against the device: "gpt-oss-120b" on 40 GB cards
-                # would otherwise draw a 120 GB weights band on a 40 GB GPU.
-                _m_size = re.search(r"(?<!\d)(\d+(?:\.\d+)?)\s*b(?![a-z])",
-                                    str(_model_name or "").lower())
-                if _m_size:
-                    _cand = _safe_float(_m_size.group(1), 0)
-                    _per_gpu_w = _cand * (1 if _w_dtype == 1 else 2) / max(tp_count or 1.0, 1.0)
-                    if 0 < _per_gpu_w <= _k_gb_from_gib(_safe_float(_gpu_cfg.get("hbm_per_gpu_gb", 0), 0)) or \
-                       (0 < _per_gpu_w <= 400):
-                        _params_b = _cand
-            _hbm_res = _resolve_gpu_hbm(gpu, setup, _gpu_cfg)
-            _hbm_bd = _k_resolve_hbm_breakdown(
-                hbm=_hbm_res, kv={"kb": kv_bytes_tok_kb},
-                max_total_tokens=_pool_tokens, token_usage=_tok_usage,
-                used_tokens=_kv_used_tok, params_b=_params_b,
-                weight_dtype_bytes=_w_dtype, tp_size=tp_count or 1.0)
+            # Computed before the cache-tier line; the chart draws the same split.
+            _hbm_bd = _hbm_bd or _compute_hbm_breakdown()
             _bd_svg = _amoprof_exec_svg_hbm_breakdown(_hbm_bd)
             if _bd_svg:
                 _bd_notes = [
@@ -10264,6 +10494,10 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                       else "the memory node")
 
         def _l35_chart(_specs, _title, _sub, _yaxis, _unit):
+            # The backing tier's device.  With no L3 backend these columns are
+            # the GPU host's own disk standing in, not a KV tier.
+            if "L3" in _hidden_tiers:
+                return ""
             _ser = []
             for _lbl, _k, _col in _specs:
                 _v = _l35s.get(_k) or []
@@ -10587,13 +10821,17 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         # Absolute GB rather than % of capacity, for the same reason as the
         # tier charts: the percentage needs a ceiling, and a tier's ceiling can
         # be unknown or elastic.  Values are already in GB here.
+        # The note explains a missing L3 capacity, so it goes with the L3 label.
+        if not has_l3:
+            _l3_cap_missing = ""
         _mc_cap_svg = _amoprof_exec_svg_tier_occupancy(
             _mc_cap_pct, window=_occ_win, wall_start=_occ_wall, mode="abs",
             title="Memory hierarchy capacity used",
             subtitle="absolute GB resident on a log axis \u00b7 counts everything "
                      "in the tier, not only KV \u00b7 dashed line = known capacity "
-                     "\u00b7 L1 from nvidia-smi memory.used, L2 from /proc/meminfo, "
-                     f"{_TIER} from the store\u2019s own byte counters"
+                     "\u00b7 L1 from nvidia-smi memory.used, L2 from /proc/meminfo"
+                     + (f", {_TIER} from the store\u2019s own byte counters"
+                        if has_l3 else "")
                      + _l3_cap_missing,
             yaxis="GB used (log)", unit_label="GB") + _src_block_from_series(
                 _mc_cap_pct, note="Absolute bytes resident per tier, straight from each tier\u2019s own accounting \u2014 no KV bytes/token conversion, so this chart is unaffected by that estimate. A series marked FLAT is a single scalar held constant across the window, not a measured shape.") if _mc_cap_pct else ""
@@ -10941,15 +11179,21 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
             # UP (prefetch, load-back).  Read against one shared tok/s axis a
             # cool line that never lifts off zero beside a warm line that does
             # is the whole finding, and needs no legend-reading to see.
+            # Evict and load-back move KV between L1 and L2; backup and
+            # prefetch between L2 and the backing tier, so they are left out
+            # when there is none.
             _mv_specs = [
-                ("evict  L1\u2192L2",      ["evicted_tokens_total"],    "#f59e0b"),
-                (f"backup L2\u2192{_TIER}",    ["backuped_tokens_total"],   "#ef4444"),
-                (f"prefetch {_TIER}\u2192L2",  ["prefetched_tokens_total"], "#22c55e"),
-                ("load-back L2\u2192L1",   ["load_back_tokens_total"],  "#38bdf8"),
+                ("evict  L1\u2192L2",      ["evicted_tokens_total"],    "#f59e0b", "L2"),
+                (f"backup L2\u2192{_TIER}",    ["backuped_tokens_total"],   "#ef4444", _TIER),
+                (f"prefetch {_TIER}\u2192L2",  ["prefetched_tokens_total"], "#22c55e", _TIER),
+                ("load-back L2\u2192L1",   ["load_back_tokens_total"],  "#38bdf8", "L2"),
             ]
+            _mv_l3 = "L3" not in _hidden_tiers
+            if not _mv_l3:
+                _mv_specs = [_s for _s in _mv_specs if _s[3] == "L2"]
             _mv_ser, _mv_tot, _mv_absent = [], {}, []
             _mv_rules: list = []
-            for _lbl, _cands, _col in _mv_specs:
+            for _lbl, _cands, _col, _mv_tier in _mv_specs:
                 _mv_meta: dict = {}
                 _cs = _kv_counter_series(raw_dir, _cands, meta=_mv_meta)
                 _mv_rules.extend(_mv_meta.get("rules") or [])
@@ -10966,7 +11210,7 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                 # different fixes; truly absent counters are named in the
                 # subtitle instead.
                 if _rv and any(x == x for x in _rv):
-                    _mv_ser.append({"tier": "L3.5", "label": _lbl, "t": _rt,
+                    _mv_ser.append({"tier": _mv_tier, "label": _lbl, "t": _rt,
                                     "v": _rv, "cap": 0, "color": _col})
             if _mv_ser:
                 _down = sum(v for k, v in _mv_tot.items()
@@ -10995,11 +11239,12 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                                 + ", ".join(_mv_absent))
                 _l35_int_svg += _amoprof_exec_svg_tier_occupancy(
                     _mv_ser, window=_occ_win, wall_start=_occ_wall, mode="abs",
-                    title="KV movement over the run \u2014 evict, backup, "
-                          "prefetch, load-back",
+                    title=("KV movement over the run \u2014 evict, backup, "
+                           "prefetch, load-back" if _mv_l3 else
+                           "KV movement over the run \u2014 evict, load-back"),
                     subtitle=_mv_sub, yaxis="tok/s", unit_label="tok/s",
                     keep_zero_series=True)
-                _l35_int_svg += _amoprof_src_block([
+                _mv_src = [
                     ("evict L1&rarr;L2", "sglang_timeseries.csv",
                      "sglang_evicted_tokens_total", "\u0394counter \u0394t, summed over tp_rank"),
                     (f"backup L2&rarr;{_TIER}", "sglang_timeseries.csv",
@@ -11008,7 +11253,12 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                      "sglang_prefetched_tokens_total", "\u0394counter \u0394t, summed over tp_rank"),
                     ("load-back L2&rarr;L1", "sglang_timeseries.csv",
                      "sglang_load_back_tokens_total", "\u0394counter \u0394t, summed over tp_rank"),
-                ], "All four are ENGINE-side counters from the inference server (--prom-instance). They say what the engine asked for, not what any device did.")
+                ]
+                if not _mv_l3:
+                    _mv_src = [_mv_src[0], _mv_src[3]]
+                _l35_int_svg += _amoprof_src_block(
+                    _mv_src,
+                    f"All {'four' if _mv_l3 else 'two'} are ENGINE-side counters from the inference server (--prom-instance). They say what the engine asked for, not what any device did.")
 
             # 1. Eviction, as the store reports it.
             _ev_all, _ev_mem = _dlt("l35_evicted_b"), _dlt("l35_evicted_mem_b")
@@ -11304,7 +11554,9 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                 _d = _kv_token_delta(raw_dir, [_k])
                 if _d is not None:
                     _ops[_lbl], _opc[_lbl] = _d, _col
-            if _ops:
+            # Reads and writes here are prefetch and backup, i.e. traffic to
+            # the backing tier; with none the comparison has no subject.
+            if _ops and "L3" not in _hidden_tiers:
                 _wr = _ops.get("backup ops (write)") or 0.0
                 _rd = _ops.get("prefetch ops (read)")
                 _o_sub = "operations over the window, from the histogram counts"
@@ -12568,6 +12820,9 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         # every other tier and asserts something false, so drop it and say so
         # rather than rendering 72,057,593,856 GB/s.
         _BW_SANE_MAX_GBS = 100_000.0        # 100 TB/s: far above any real host
+        # Both bandwidth cards read _bw directly, so the tier filter is applied
+        # to the list itself, not only at the renderer.
+        _bw = [_x for _x in _bw if not _exec_tier_series_hidden(_x, _hidden_tiers)]
         _bw_dropped = []
         _bw_abs = []
         for _x in _bw:
@@ -13467,6 +13722,41 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         _qd_exact_src = str((_qd_sum or {}).get("qd_source", ""))
         _lu = [v for v in (_l35s.get("l35_io_util_pct") or []) if v == v]
 
+        def _qd_fmt(v: float) -> str:
+            """A depth at the mean's precision: 0.5748 is "0.57", not "1"."""
+            v = float(v or 0.0)
+            return f"{v:,.0f}" if (v >= 10 or v.is_integer()) else f"{v:,.2f}"
+
+        # A remote tier's queue depth comes from that node.  The blktrace
+        # summary, its device fallback and nvme_driver_timeseries.csv all
+        # describe the disk of the host amoprof ran on -- the GPU node -- so
+        # on an L3.5 run they are not the tier's figure.  A tile titled "L3.5
+        # node storage queue depth" once showed the GPU node's nvme1n1
+        # avgqu_sz (0.03 mean / 1 peak) while the memory node had reported no
+        # queue depth at all.  Only l35_* series read from the memory node's
+        # own file (l35_storage_timeseries.csv) count; anything else is named
+        # as the GPU node's and left out of the headline.
+        _qd_remote = (_TIER == "L3.5")
+        _qd_node_ok = not (_qd_remote and _l35s_local_src)
+        _qd_local_note = ""
+        if _qd_remote:
+            _loc_txt = []
+            if _qd_exact_max > 0:
+                _loc_txt.append(f"{_qd_exact_mean:,.2f} mean / {_qd_fmt(_qd_exact_max)} peak "
+                                f"({_qd_exact_src or 'queue-depth summary'})")
+            else:
+                for _lc in ("avgqu_sz", "inflight", "queue_depth", "aqu_sz"):
+                    _st_l = nvme_ts.get(_lc) or {}
+                    if _safe_float(_st_l.get("max", 0)) > 0:
+                        _loc_txt.append(f"{_safe_float(_st_l.get('mean', 0)):,.2f} mean / "
+                                        f"{_qd_fmt(_safe_float(_st_l.get('max', 0)))} peak ({_lc})")
+                        break
+            if _loc_txt:
+                _qd_local_note = (" The GPU node's own NVMe read " + _loc_txt[0]
+                                  + " — that is the disk of the host amoprof ran on, not "
+                                  "the L3.5 tier, so it is not reported here.")
+            _qd_exact_max = _qd_exact_mean = 0.0
+
         # Candidate sources, best first. The local-device fetch writes
         # avgqu_sz / qd_peak / inflight into nvme_driver_timeseries.csv
         # unprefixed; only when l35_storage_timeseries.csv is absent do those
@@ -13476,8 +13766,10 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         _qd_ser_name = ""
         for _cand in ("l35_avgqu_sz", "avgqu_sz", "l35_bt_qd_mean",
                       "inflight", "queue_depth", "aqu_sz"):
+            if _qd_remote and (not _qd_node_ok or not _cand.startswith("l35_")):
+                continue            # GPU-node series: not the remote tier's
             _vals = [v for v in (_l35s.get(_cand) or []) if v == v]
-            if not _vals:
+            if not _vals and not _qd_remote:
                 _st = nvme_ts.get(_cand) or {}
                 _mx = _safe_float(_st.get("max", 0))
                 _vals = [_mx] if _mx > 0 else []
@@ -13633,7 +13925,7 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                       f"reporting the sampled gauge")
                 _l35_hw_tiles += kpi_card(
                     f"{_TIER_NODE} storage queue depth",
-                    f"{_other_mean:,.2f} mean / {_other_peak:,.0f} peak",
+                    f"{_other_mean:,.2f} mean / {_qd_fmt(_other_peak)} peak",
                     (f"sampled in-flight gauge"
                      + (f" ({_nvme_qd_label.replace('L3 queue depth', '').strip(' ()')})"
                         if "(" in _nvme_qd_label else "")
@@ -13647,11 +13939,15 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
             else:
                 _l35_hw_tiles += kpi_card(
                     f"{_TIER_NODE} storage queue depth",
-                    f"{_qd_exact_mean:,.2f} mean / {_qd_exact_max:,.0f} peak",
+                    f"{_qd_exact_mean:,.2f} mean / {_qd_fmt(_qd_exact_max)} peak",
                     (f"{_src_txt} \u00b7 the pressure signal on NVMe"
+                     # Only an exact blktrace headline leaves the device series
+                     # unused; the advisory fallback IS that series, and the
+                     # note once said of the shown value that it was not used.
                      + (f" \u00b7 {_qd_ser_name} read {max(_qd_ser):.4f} peak over "
                         f"the same window and is not used here"
-                        if _qd_ser and max(_qd_ser) >= 0 else "")
+                        if (_qd_ser and max(_qd_ser) >= 0
+                            and _src_txt.startswith("exact")) else "")
                      + _check + _util_note))
         elif _qd_ser and max(_qd_ser) > 0:
             # Precision scaled to the value. One decimal turned every
@@ -13685,7 +13981,17 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                 ("no queue-depth counter was published for this window "
                  "(avgqu_sz, inflight, or blktrace Q\u2192C). Device bandwidth "
                  "is measured, so this is a gap in telemetry, not an idle "
-                 "device" + _util_note))
+                 "device" + _util_note + _qd_local_note))
+        elif _qd_remote and has_l35:
+            # The memory node published no storage telemetry for this window.
+            # Only for a deployment that HAS an L3.5 tier: an L1 + L2 run
+            # must not grow an L3.5 tile.
+            _l35_hw_tiles += kpi_card(
+                f"{_TIER_NODE} storage queue depth",
+                "not collected",
+                ("the memory node published no queue-depth counter for this "
+                 "window (l35_avgqu_sz from --l35-storage-instance, or its "
+                 "blktrace)." + _qd_local_note))
     except Exception as _qde:
         # combined.py has no module-level logger; print, like the other
         # diagnostics in this module, rather than raising inside a handler.
@@ -13833,6 +14139,23 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
 
     _l35_tiles = ""
 
+    # Which store backs L3.5, and whether it publishes accounting amoprof can
+    # read.  Store-side used / capacity / KV occupancy come from Mooncake's
+    # master exporter only.  A cama_v2 memory node runs amoprof's own service,
+    # which reports host metrics (CPU, DRAM, network) and nothing from the
+    # store, so these tiles said "check that the master exporter was scraped"
+    # about an exporter this backend does not have.
+    _l35_store = str(_pick(setup, ["HiCache storage backend", "hicache_storage_backend"],
+                           "") or "").strip()
+    # Used only where the store figure is already missing.
+    _l35_store_unread = bool(_l35_store) and _l35_store.lower() not in ("mooncake", "none", "file")
+    _l35_store_why = (
+        f"{_l35_store} exports no store metrics — no allocated bytes, capacity or KV "
+        f"occupancy. amoprof reads those from Mooncake's master exporter only; the memory "
+        f"node's amoprof service reports host metrics (CPU, DRAM, network), not what the "
+        f"store holds. A store-side exporter for {_l35_store} would fill this tile."
+        if _l35_store_unread else "")
+
     def _pk(_k):
         _v = [x for x in (_l35s.get(_k) or []) if x == x and x > 0]
         return max(_v) if _v else 0.0
@@ -13846,6 +14169,10 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
     # Fall back to the single segment_* pair when the split is unavailable.
     if _mem_u <= 0 and _l35_used_gb > 0:
         _mem_u, _mem_c = _l35_used_gb, _l35_cap_gb
+    # Any store accounting found means the store does report; the reason
+    # above is only for a store that reported nothing at all.
+    if _mem_u > 0 or _sto_u > 0:
+        _l35_store_why = ""
 
     for _lbl, _u, _c, _note in (
             ("L3.5 memory used — raw", _mem_u, _mem_c,
@@ -13863,6 +14190,7 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
             if _TIER == "L3.5":
                 _l35_tiles += kpi_card(
                     _lbl, "not collected",
+                    _l35_store_why or
                     "The store did not report this tier's allocated bytes in "
                     "this window (master_allocated_bytes / "
                     "master_allocated_file_size_bytes, via "
@@ -13887,8 +14215,10 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         _kvg_rank_gb = _kvg_gb / _kvg_tp
         _kvg_avoided_gb = _k_gb_from_bytes(max(0.0, _kvg_demand_tok - _kvg_new_tok) * _kvg_bpt)
         _kvg_note = (
-            f"({_kvg_prompt:,.0f} prompt − {_kvg_cached:,.0f} cached) + "
-            f"{_kvg_decode:,.0f} decode = {_kvg_new_tok:,.0f} tokens of KV "
+            (f"{_kvg_recomp:,.0f} computed prompt (Δrealtime_tokens_total{{mode=prefill_compute}}) + "
+             if _kvg_realtime else
+             f"({_kvg_prompt:,.0f} prompt − {_kvg_cached:,.0f} cached, per-request counters) + ")
+            + f"{_kvg_decode:,.0f} decode = {_kvg_new_tok:,.0f} tokens of KV "
             f"actually computed, × {_k_kb_from_bytes(_kvg_bpt):,.0f} KB/token "
             f"({_kvg_src or 'source not recorded'}"
             f"{'' if _kvg_exact else ', ESTIMATED from the model name'}). "
@@ -14033,6 +14363,30 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
               "memory node — an instance selector pointed at the wrong host "
               "returns an empty series rather than an error.")
 
+    # What the L1 HBM total is made of, from the same breakdown the "HBM
+    # composition per GPU" chart draws.  The cache-tier line shows only the
+    # KV pool (112 GB on one run); this tile shows the device use (271 GB)
+    # and that the pool is one part of it.  The pool is the tier line's own
+    # figure, so the two cannot differ.
+    _hbm_split_note = ""
+    try:
+        _n_g = max(int(gpu_count or 0), 1)
+        # A KV size that is a guess gives no KV pool figure, here as on the tier line.
+        _kv_is_guess = str(_kv_resolution.get("source", "")).startswith("UNRESOLVED")
+        _kvp = 0.0 if _kv_is_guess else (
+            _l1_pool or _safe_float(_hbm_bd.get("kv_pool_gb"), 0) * _n_g)
+        _wts = _safe_float(_hbm_bd.get("weights_gb"), 0) * _n_g
+        if hbm_used_total_gb > 0 and _kvp > 0 and _kvp + _wts <= hbm_used_total_gb * 1.01:
+            _oth = max(0.0, hbm_used_total_gb - _kvp - _wts)
+            _hbm_split_note = (
+                f"Total usage {_fmt_num(hbm_used_total_gb, ' GB', 1)} = "
+                + (f"model weights {_fmt_num(_wts, ' GB', 1)} + " if _wts > 0 else "")
+                + f"KV pool {_fmt_num(_kvp, ' GB', 1)} + "
+                + ("activations / runtime " if _wts > 0 else "weights, activations / runtime ")
+                + f"{_fmt_num(_oth, ' GB', 1)} · ")
+    except Exception:
+        _hbm_split_note = ""
+
     kpi_html = (
         _kvg_tile +
         kpi_card("Cache hit",
@@ -14169,12 +14523,13 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                  (f"{_fmt_num(hbm_used_total_gb, ' GB', 1)} / "
                   f"{_fmt_num(hbm_total_all_gpus_gb, ' GB', 0)}"
                   if hbm_total_all_gpus_gb > 0 else f"{_fmt_num(hbm_gb, ' GB/GPU', 1)}"),
-                 (f"{_fmt_num(hbm_pct, '% full', 0)} · TP/DP active GPUs={int(gpu_count)} · "
+                 ((_hbm_split_note or "weights + reserved KV pool + activations · ")
+                  + f"{_fmt_num(hbm_pct, '% full', 0)} · TP/DP active GPUs={int(gpu_count)} · "
+                  + (f"{_hbm_serving_note} · " if _hbm_serving_note else "") +
                   f"{_fmt_num(hbm_gb, ' GB/GPU avg', 1)} · "
                   f"{_fmt_num(hbm_total, ' GB/GPU total', 0)}"
                   f"{' (inferred; DCGM FB_TOTAL missing)' if hbm_total_inferred else ''} · "
-                  "weights + reserved KV pool + activations "
-                  "(not live KV blocks — see the “L1 KV utilization” tile)"
+                  "KV pool is reserved space, not live KV blocks — see the “L1 KV utilization” tile"
                   if hbm_total_all_gpus_gb > 0 else "per-GPU average from DCGM")) +
         kpi_card("GPU power",
                  _fmt_num(gpu_power, " W", 0),
@@ -14341,7 +14696,9 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
         # Rendered unconditionally, with the same three empty states as L1/L2/L3.
         (kpi_card(
             "L3.5 KV utilization",
-            (f"{_l35kpi_fill_pct:.1f} %" if _l35kpi_ok else "—"),
+            (f"{_l35kpi_fill_pct:.1f} %" if _l35kpi_ok else
+             (f"not reported by {_l35_store}"
+              if (_l35_store_why and _l35kpi_used_gb <= 0) else "—")),
             ((f"peak {_l35kpi_fill_peak:.1f}% · "
               + (f"{_l35kpi_used_gb:.1f} / {_l35kpi_cap_gb:.0f} GB · "
                  if _l35kpi_cap_gb > 0 else "")
@@ -14350,7 +14707,7 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
               + _l35kpi_src)
              if _l35kpi_ok else
              (f"{_l35kpi_used_gb:.1f} GB resident"
-              if _l35kpi_used_gb > 0 else "not measured in this run")),
+              if _l35kpi_used_gb > 0 else (_l35_store_why or "not measured in this run"))),
             accent=(_l35kpi_fill_peak >= 85),
             target=((f"×{_l35kpi_replicas:.0f} replicas — logical KV ≈ "
                      f"{_l35kpi_fill_pct / _l35kpi_replicas:.1f}%")
@@ -14359,8 +14716,9 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
                      ("no capacity metric exported by the store — "
                       "utilization % cannot be computed"
                       if _l35kpi_used_gb > 0 else
-                      "no L3.5 store exporter scraped "
-                      "(mooncake_* / master_* metrics absent)"))),
+                      (f"{_l35_store} publishes no KV occupancy" if _l35_store_why else
+                       "no L3.5 store exporter scraped "
+                       "(mooncake_* / master_* metrics absent)")))),
             target_tip=("Used bytes are physical, so a replicated KV object is "
                         "counted once per replica. Divide by mooncake_replica_count "
                         "for the logical footprint. The store is a general object "
@@ -14461,6 +14819,9 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
 
     # Drop tiles for a tier this deployment does not use, before grouping, so
     # the group is built from what will actually be shown.
+    if not has_l3:
+        # No backing tier at all: every "L3 …" and "L3.5 …" tile goes.
+        kpi_html = _amoprof_drop_tier_tiles(kpi_html, "L3")
     if not has_l35:
         kpi_html = _amoprof_drop_tier_tiles(kpi_html, "L3.5")
     else:
@@ -14956,7 +15317,7 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
     <b>Runtime</b>: {_html.escape(str(runtime))} &nbsp;·&nbsp;
     <b>GPU</b>: {_html.escape(str(gpu_desc))} (TP={_html.escape(tp_size)})<br>
     {f"<b>Window</b>: {_html.escape(window_str)} &nbsp;·&nbsp; " if window_str else ""}
-    <b>Inference Cache Tier</b>: {_html.escape(_cache_tier_label)}
+    <b>Inference Cache Tier (KV Pool)</b>: {_html.escape(_cache_tier_label)}
   </div>
   <!-- Telemetry-source availability badges removed from the Executive header:
        they reported collector coverage rather than a result about the run, and
@@ -15022,14 +15383,14 @@ def build_executive_summary_html(raw_dir: Path, run_label: str = "",
 <!-- ┌──────────── 5. Deep-dive references (pointer only) ──────────── -->
 <div class="section-label">Deep-dive references</div>
 <div class="card" style="border-left:4px solid #64748b">
-  <h2>🔗 Reference material lives in the End Report tab</h2>
-  <p class="sub" style="margin-bottom:8px">To keep this tab focused on findings and actions, verbose reference material has been consolidated in the End Report tab. Open the End Report for:</p>
+  <h2>🔗 Reference material lives in the End Report{' tab' if end_report_tab else ''}</h2>
+  <p class="sub" style="margin-bottom:8px">{'To keep this tab focused on findings and actions, verbose reference material has been consolidated in the End Report tab. Open the End Report for:' if end_report_tab else 'To keep this tab focused on findings and actions, verbose reference material lives in the End Report, which this report leaves out by default. Re-run <code>amoprof analyze</code> with <code>--endreport</code> to add it as a tab. It holds:'}</p>
   <ul style="margin:0;padding-left:22px;color:#e2e8f0;line-height:1.85;font-size:13px">
     <li>🎯 <strong>Cache-hit methodology</strong> — primary/prefill-token/cached-prompt/time-weighted/request-weighted formulas.</li>
     <li>📐 <strong>Executive KPI formulas &amp; metric sources</strong> — full Prometheus/counter derivations.</li>
-    <li>✅ <strong>L3 capacity vs I/O reconciliation</strong> — df-snapshot vs Δcounter semantics.</li>
-    <li>🧠 <strong>Memory hierarchy narrative</strong> — A4 HBM · A3 DRAM · A1 SSD device implications.</li>
-    <li>💾 <strong>KV$ L3 I/O requirement foundation</strong> — reconciled logical vs physical directionality.</li>
+    {'<li>✅ <strong>L3 capacity vs I/O reconciliation</strong> — df-snapshot vs Δcounter semantics.</li>' if has_l3 else ''}
+    <li>🧠 <strong>Memory hierarchy narrative</strong> — A4 HBM · A3 DRAM{' · A1 SSD' if has_l3 else ''} device implications.</li>
+    {'<li>💾 <strong>KV$ L3 I/O requirement foundation</strong> — reconciled logical vs physical directionality.</li>' if has_l3 else ''}
     <li>📊 <strong>All 30+ layered charts</strong> — same chart functions as the Layered tab.</li>
   </ul>
 </div>
@@ -15070,7 +15431,11 @@ _OUTER_CSS = """
 _OUTER_JS = r"""
 <script>
 (function() {
-  var TABS = ['executive', 'interactive', 'static'];
+  /* Only the tabs this page has: the End Report tab is optional, and a
+     remembered "static" choice must not open a page with nothing selected. */
+  var TABS = ['executive', 'interactive', 'static'].filter(function (t) {
+    return !!document.getElementById('frame-' + t);
+  });
   var KEY  = 'amoprof_active_tab';
   var _staticLoaded = false;
 
@@ -15217,24 +15582,74 @@ _OUTER_JS = r"""
 """
 
 
+_IN_FRAME_ANCHORS_JS = """<script data-amoprof="in-frame-anchors">
+(function () {
+  /* In-page links ("#id") scroll within this frame.  In a srcdoc frame they
+     would otherwise resolve against the parent's URL and load it here.
+     The jump is instant, as a native "#" link's is. */
+  document.addEventListener('click', function (e) {
+    var a = e.target && e.target.closest ? e.target.closest('a[href^="#"]') : null;
+    if (!a || e.defaultPrevented) { return; }
+    e.preventDefault();
+    var id = decodeURIComponent(a.getAttribute('href').slice(1));
+    if (!id) { window.scrollTo(0, 0); return; }
+    var el = document.getElementById(id) || document.getElementsByName(id)[0];
+    if (el) { el.scrollIntoView({block: 'start'}); }
+  }, true);
+})();
+</script>"""
+
+
+def _with_in_frame_anchors(html_str: str) -> str:
+    """`html_str` with the in-frame anchor handler, added once, before </body>."""
+    if not html_str or 'data-amoprof="in-frame-anchors"' in html_str:
+        return html_str
+    i = html_str.lower().rfind("</body>")
+    if i < 0:
+        return html_str + _IN_FRAME_ANCHORS_JS
+    return html_str[:i] + _IN_FRAME_ANCHORS_JS + html_str[i:]
+
+
 def merge_reports(
     static_html: str,
     interactive_html: str,
     executive_html: str = "",
     run_label: str = "",
     title: str = "AMOprof Combined Report",
+    include_end_report: bool = True,
 ) -> str:
-    """Return a combined HTML string with executive, interactive, and static tabs."""
+    """Return a combined HTML string with executive, interactive and (when
+    `include_end_report`) End Report tabs."""
     label_suffix = f" — {run_label}" if run_label else ""
     page_title = f"{title}{label_suffix}"
 
     def _srcdoc(html_str: str) -> str:
+        # A srcdoc frame takes its base URL from this page, so an in-page link
+        # such as href="#layer-a5" resolves to <combined file>#layer-a5 -- a
+        # different document -- and clicking it loaded the whole combined
+        # report inside the frame: one more tab bar per click.  Every tab gets
+        # a handler that keeps such links inside their own frame.
+        html_str = _with_in_frame_anchors(html_str)
         return html_str.replace('&', '&amp;').replace('"', '&quot;')
 
     exe_srcdoc = _srcdoc(executive_html or "<html><body><h1>Executive Summary unavailable</h1></body></html>")
     int_srcdoc = _srcdoc(interactive_html)
-    sta_srcdoc = _srcdoc(static_html)
     _VERSION   = _AMOPROF_VERSION  # surfaced in the tab-bar logo so the user sees what version produced the report
+    if include_end_report:
+        sta_srcdoc = _srcdoc(static_html)
+        _end_btn = (
+            '<button id="btn-static" class="tab-btn" role="tab" onclick="amoprofShowTab(\'static\')" '
+            'title="End report — full deep-dive: matplotlib PNGs, bottleneck table, all formulas, '
+            'per-chart takeaways">📊 End Report<span class="tab-badge">DEEP-DIVE</span>'
+            '<select id="section-select-static" class="tab-section-select" '
+            'aria-label="End Report sections"></select></button>')
+        _end_frame = (f'<iframe id="frame-static" class="tab-frame" data-srcdoc="{sta_srcdoc}" '
+                      f'title="Static Report"></iframe>')
+        _hint = "⌨ Alt+1 / Alt+2 / Alt+3"
+    else:
+        # Left out unless --endreport: no button, no frame.
+        _end_btn = _end_frame = ""
+        _hint = "⌨ Alt+1 / Alt+2"
 
     return f"""<!DOCTYPE html>
 <html lang=\"en\">
@@ -15249,13 +15664,13 @@ def merge_reports(
   <div class=\"tab-logo\">📊 <span>AMO</span>prof <span class=\"tab-ver\">v{_VERSION}</span></div>
   <button id=\"btn-executive\" class=\"tab-btn\" role=\"tab\" onclick=\"amoprofShowTab('executive')\" title=\"Executive summary — quick findings and data-source health\">🧭 Executive<span class=\"tab-badge\">SUMMARY</span><select id=\"section-select-executive\" class=\"tab-section-select\" aria-label=\"Executive sections\"></select></button>
   <button id=\"btn-interactive\" class=\"tab-btn\" role=\"tab\" onclick=\"amoprofShowTab('interactive')\" title=\"Interactive Plotly charts — hover for exact values\">⚡ Interactive<span class=\"tab-badge\">PLOTLY</span><select id=\"section-select-interactive\" class=\"tab-section-select\" aria-label=\"Interactive sections\"></select></button>
-  <button id=\"btn-static\" class=\"tab-btn\" role=\"tab\" onclick=\"amoprofShowTab('static')\" title=\"End report — full deep-dive: matplotlib PNGs, bottleneck table, all formulas, per-chart takeaways\">📊 End Report<span class=\"tab-badge\">DEEP-DIVE</span><select id=\"section-select-static\" class=\"tab-section-select\" aria-label=\"End Report sections\"></select></button>
+  {_end_btn}
   <div class=\"tab-spacer\"></div>
-  <div class=\"tab-hint\">⌨ Alt+1 / Alt+2 / Alt+3</div>
+  <div class=\"tab-hint\">{_hint}</div>
 </div>
 <iframe id=\"frame-executive\" class=\"tab-frame\" srcdoc=\"{exe_srcdoc}\" title=\"Executive Summary\"></iframe>
 <iframe id=\"frame-interactive\" class=\"tab-frame\" srcdoc=\"{int_srcdoc}\" title=\"Interactive Report\"></iframe>
-<iframe id=\"frame-static\" class=\"tab-frame\" data-srcdoc=\"{sta_srcdoc}\" title=\"Static Report\"></iframe>
+{_end_frame}
 {_OUTER_JS}
 </body>
 </html>"""
@@ -15497,8 +15912,14 @@ def build_combined_report(
     run_label: str = "",
     theme: str = "dark",
     net_iface: str = "",
+    include_end_report: bool = True,
 ) -> Path:
-    """Generate a combined tabbed HTML report."""
+    """Generate a combined tabbed HTML report.
+
+    `include_end_report=False` leaves the End Report (the static deep-dive)
+    out: it is neither loaded nor generated, and the page has the Executive and
+    Interactive tabs only.  `analyze` passes it unless --endreport is given.
+    """
     import logging
     log = logging.getLogger("amoprof.combined")
     raw_dir = _amoprof_resolve_raw_dir(Path(raw_dir))
@@ -15540,7 +15961,10 @@ def build_combined_report(
     except Exception:
         l3_backend_class = ""
 
-    if static_html_path and Path(static_html_path).exists():
+    if not include_end_report:
+        static_html = ""
+        log.info("combined: End Report left out (not requested)")
+    elif static_html_path and Path(static_html_path).exists():
         static_html = Path(static_html_path).read_text(encoding='utf-8', errors='replace')
         log.info("combined: loaded static report from %s (%d KB)", static_html_path, len(static_html) // 1000)
     else:
@@ -15605,30 +16029,35 @@ def build_combined_report(
         # All three tabs use the same common KPI object. Do not extract/re-merge
         # common values from already-rendered HTML because that recreates drift.
         interactive_html = apply_common_kpis_to_html(interactive_html, raw_dir, canonical_kpi_overrides)
-        static_html = apply_common_kpis_to_html(static_html, raw_dir, canonical_kpi_overrides)
+        if include_end_report:
+            static_html = apply_common_kpis_to_html(static_html, raw_dir, canonical_kpi_overrides)
         executive_html = build_executive_summary_html(
             raw_dir, run_label=run_label,
             interactive_figures=interactive_figures,
             static_kpi_overrides=canonical_kpi_overrides,
-            net_iface=net_iface)
+            net_iface=net_iface,
+            end_report_tab=include_end_report)
         executive_html = apply_common_kpis_to_html(executive_html, raw_dir, canonical_kpi_overrides)
         executive_html = _canonical_kpi_tile_order_html(executive_html)
         interactive_html = _canonical_kpi_tile_order_html(interactive_html)
-        static_html = _canonical_kpi_tile_order_html(static_html)
+        if include_end_report:
+            static_html = _canonical_kpi_tile_order_html(static_html)
         executive_html = _amoprof_storage_label_cleanup(executive_html, l3_backend_class)
         log.info("combined: generated executive summary (%d KB)", len(executive_html) // 1000)
     except Exception as e:
         log.warning("combined: executive summary generation failed: %s", e)
         executive_html = "<html><body><h1>Executive Summary unavailable</h1><p>See Interactive and Static tabs.</p></body></html>"
 
-    static_html = _remove_end_report_cross_layer_correlation_section(static_html)
-    static_html = _remove_setup_aware_sglang_launch_tuning_section(static_html)
-    static_html = _ensure_static_dram_section_visible(static_html, executive_html)
+    if include_end_report:
+        static_html = _remove_end_report_cross_layer_correlation_section(static_html)
+        static_html = _remove_setup_aware_sglang_launch_tuning_section(static_html)
+        static_html = _ensure_static_dram_section_visible(static_html, executive_html)
+        static_html = _amoprof_storage_label_cleanup(static_html, l3_backend_class)
     interactive_html = _remove_setup_aware_sglang_launch_tuning_section(interactive_html)
     executive_html = _remove_setup_aware_sglang_launch_tuning_section(executive_html)
-    static_html = _amoprof_storage_label_cleanup(static_html, l3_backend_class)
     interactive_html = _amoprof_storage_label_cleanup(interactive_html, l3_backend_class)
-    combined = merge_reports(static_html, interactive_html, executive_html=executive_html, run_label=run_label)
+    combined = merge_reports(static_html, interactive_html, executive_html=executive_html,
+                             run_label=run_label, include_end_report=include_end_report)
     # v1.39.85: do not run broad L3/no-L3 cleanup after iframe embedding.
     # The End Report frame uses data-srcdoc escaping; post-merge regex cleanup can
     # corrupt that payload and make the whole End Report tab disappear.  Child

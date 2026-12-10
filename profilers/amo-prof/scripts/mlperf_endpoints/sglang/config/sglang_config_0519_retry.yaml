@@ -1,0 +1,410 @@
+# SGLang Server Configuration
+# This file defines the parameters for launching sglang.launch_server
+# Environment variables are referenced as ${ENV_VAR:default_value}
+
+command: "python3 -m sglang.launch_server"
+
+# Base required parameters
+params:
+  - flag: "--model"
+    env: "CAMA_SGL_CONFIG_MODEL"
+    required: false
+
+  - flag: "--model-path"
+    env: "CAMA_SGL_CONFIG_MODEL_PATH"
+    required: false
+
+  - flag: "--host"
+    env: "CAMA_SGL_CONFIG_HOST"
+    default: "0.0.0.0"
+    required: false
+
+  - flag: "--port"
+    env: "CAMA_SGL_CONFIG_PORT"
+    required: true
+
+  - flag: "--data-parallel-size"
+    env: "CAMA_SGL_CONFIG_DP_SIZE"
+    required: false
+
+  - flag: "--tensor-parallel-size"
+    env: "CAMA_SGL_CONFIG_TP_SIZE"
+    default: "8"
+    required: false
+    aliases:
+      - "TP"
+
+  - flag: "--expert-parallel-size"
+    env: "CAMA_SGL_CONFIG_EP_SIZE"
+    required: false
+
+  # "cpu" also makes AIOps/deploy.sh use sglang_compose_cpu_node.yml
+  # instead of the GPU sglang_compose.yml (see sglang_cpu.env).
+  - flag: "--device"
+    env: "CAMA_SGL_CONFIG_DEVICE"
+    required: false
+
+  - flag: "--disable-overlap-schedule"
+    env: "CAMA_SGL_CONFIG_DISABLE_OVERLAP_SCHEDULE"
+    flag_only : true
+    required: false
+
+  - flag: "--base-gpu-id"
+    env: "CAMA_SGL_CONFIG_BASE_GPU_ID"
+    required: false
+
+  - flag: "--attention-backend"
+    env: "CAMA_SGL_CONFIG_ATTENTION_BACKEND"
+    required: false
+
+  - flag: "--decode-attention-backend"
+    env: "CAMA_SGL_CONFIG_DECODE_ATTENTION_BACKEND"
+    required: false
+
+  - flag: "--dtype"
+    env: "CAMA_SGL_CONFIG_DTYPE"
+    required: false
+
+  - flag: "--mamba-ssm-dtype"
+    env: "CAMA_SGL_CONFIG_MAMBA_SSM_DTYPE"
+    required: false
+
+  - flag: "--context-length"
+    env: "CAMA_SGL_CONFIG_CONTEXT_LENGTH"
+    required: false
+
+  - flag: "--reasoning-parser"
+    env: "CAMA_SGL_CONFIG_REASONING_PARSER"
+    required: false
+
+  - flag: "--tool-call-parser"
+    env: "CAMA_SGL_CONFIG_TOOL_CALL_PARSER"
+    required: false
+
+  - flag: "--disable-hybrid-swa-memory"
+    env: "CAMA_SGL_CONFIG_DISABLE_HYBRID_SWA_MEMORY"
+    flag_only : true
+    required: false
+
+  - flag: "--swa-full-tokens-ratio"
+    env: "CAMA_SGL_CONFIG_SWA_FULL_TOKEN_RATIO"
+    required: false
+
+  - flag: " --mamba-full-memory-ratio"
+    env: "CAMA_SGL_CONFIG_MAMBA_FULL_MEMORY_RATIO"
+    required: false
+
+  - flag: "--moe-runner-backend"
+    env: "CAMA_SGL_CONFIG_MOE_RUNNER_BACKEND"
+    required: false
+
+  - flag: "--disable-cuda-graph"
+    env: "CAMA_SGL_CONFIG_DISABLE_CUDA_GRAPH"
+    flag_only : true
+    required: false
+
+  - flag: "--cuda-graph-max-bs"
+    env: "CAMA_SGL_CONFIG_CUDA_GRAPH_MAX_BS"
+    required: false
+
+  - flag: "--admin-api-key"
+    env: "CAMA_SGL_CONFIG_ADMIN_API_KEY"
+    required: false
+
+  - flag: "--crash-dump-folder"
+    env: "CAMA_SGL_CONFIG_CRASH_DUMP_FOLDER"
+    required: false
+
+#Tracing options
+#--enable-trace --otlp-traces-endpoint localhost:4317
+  - flag: "--enable-trace"
+    env: "CAMA_SGL_CONFIG_TRACE_ENABLED"
+    flag_only : true
+    required: false
+
+  - flag: "--otlp-traces-endpoint"
+    env: "CAMA_SGL_OLTP_TRACE_ENDPOINT"
+    required: false
+
+# Hierarchical cache configuration
+conditional_params:
+  - name: "enable_hierarchical_cache"
+    enabled_if:
+      env: "CAMA_SGL_CONFIG_HICACHE_ENABLED"
+      values: ["true", "1", "yes", "on"]
+    params:
+      - flag: "--enable-hierarchical-cache"
+        env: "CAMA_SGL_CONFIG_HICACHE_ENABLED"
+        flag_only : true
+
+      - flag: "--hicache-ratio"
+        env: "CAMA_SGL_CONFIG_HICACHE_RATIO"
+        required: false
+
+      - flag: "--hicache-size"
+        env: "CAMA_SGL_CONFIG_HICACHE_SIZE"
+        required: false
+
+      - flag: "--hicache-write-policy"
+        env: "CAMA_SGL_CONFIG_HICACHE_WRITE_POLICY"
+        required: false
+
+      - flag: "--hicache-io-backend"
+        env: "CAMA_SGL_CONFIG_HICACHE_IO_BACKEND"
+        default: "kernel"
+        required: false
+        choices: ["direct", "kernel", "kernel_ascend"]
+
+      - flag: "--hicache-mem-layout"
+        env: "CAMA_SGL_CONFIG_HICACHE_MEM_LAYOUT"
+        default: "page_first"
+        required: false
+        choices: ["layer_first", "page_first", "page_first_direct", "page_first_kv_split", "page_head"]
+
+      - flag: "--hicache-storage-backend"
+        env: "CAMA_SGL_CONFIG_HICACHE_STORAGE_BACKEND"
+        required: false
+        choices: ["file", "hf3fs", "nixl", "aibrix", "dynamic", "eic", "cama_v2"]
+
+      - flag: "--hicache-storage-prefetch-policy"
+        env: "CAMA_SGL_CONFIG_HICACHE_STORAGE_PREFETCH_POLICY"
+        required: false
+        choices: ["best_effort", "wait_complete", "timeout"]
+
+      # Added for the L3.5 test: re-check storage for queued requests whose
+      # first prefetch missed (SGLang >= 0.5.19; 0 disables).
+      - flag: "--hicache-storage-prefetch-retry-poll-interval"
+        env: "CAMA_SGL_CONFIG_HICACHE_STORAGE_PREFETCH_RETRY_POLL_INTERVAL"
+        required: false
+
+      - flag: "--hicache-storage-prefetch-retry-max-attempts"
+        env: "CAMA_SGL_CONFIG_HICACHE_STORAGE_PREFETCH_RETRY_MAX_ATTEMPTS"
+        required: false
+
+      - flag: "--hicache-storage-backend-extra-config"
+        env: "CAMA_SGL_CONFIG_HICACHE_STORAGE_EXTRA_CONFIG"
+        required: false
+
+  # Aibrix specific options - only add if HICACHE_STORAGE_BACKEND is aibrix
+  - name: "hicache_aibrix"
+    enabled_if:
+      env: "CAMA_SGL_CONFIG_HICACHE_STORAGE_BACKEND"
+      values: ["aibrix"]
+
+  # Metrics configuration
+  - name: "enable_metrics"
+    enabled_if:
+      env: "CAMA_SGL_CONFIG_ENABLE_METRICS"
+      values: ["true", "1", "yes", "on"]
+    params:
+      - flag: "--enable-metrics"
+        env: "CAMA_SGL_CONFIG_ENABLE_METRICS"
+        flag_only: true
+
+      - flag: "--enable-metrics-for-all-schedulers"
+        enabled_if:
+          env: "CAMA_SGL_CONFIG_METRICS_FOR_ALL_SCHEDULERS"
+          values: ["true", "1", "yes", "on"]
+
+      - flag: "--enable-cache-report"
+        env: "CAMA_SGL_CONFIG_ENABLE_CACHE_REPORT"
+        flag_only: true
+
+  # Speculative decoding configuration
+  - name: "speculative_decoding"
+    enabled_if:
+      env: "CAMA_SGL_CONFIG_SPECULATIVE_ALGORITHM"
+      not_empty: true
+    params:
+      - flag: "--speculative-algorithm"
+        env: "CAMA_SGL_CONFIG_SPECULATIVE_ALGORITHM"
+        required: true
+
+      - flag: "--speculative-draft-model-path"
+        env: "CAMA_SGL_CONFIG_SPECULATIVE_DRAFT_MODEL_PATH"
+        required: true
+
+      - flag: "--speculative-num-steps"
+        env: "CAMA_SGL_CONFIG_SPECULATIVE_NUM_STEPS"
+        required: false
+
+      - flag: "--speculative-num-draft-tokens"
+        env: "CAMA_SGL_CONFIG_SPECULATIVE_NUM_DRAFT_TOKENS"
+        required: false
+
+      - flag: "--speculative-accept-threshold-single"
+        env: "CAMA_SGL_CONFIG_SPECULATIVE_ACCEPT_THRESHOLD_SINGLE"
+        required: false
+
+      - flag: "--speculative-eagle-topk"
+        env: "CAMA_SGL_CONFIG_SPECULATIVE_EAGLE_TOPK"
+        required: false
+# Optional features
+features:
+  - flag: "--enable-lora"
+    enabled_if:
+      env: "CAMA_SGL_CONFIG_ENABLE_LORA"
+      values: ["true", "1", "yes", "on"]
+    additional_params:
+      - flag: "--lora-paths"
+        env: "CAMA_SGL_CONFIG_LORA_PATHS"
+        required: true
+
+      - flag: "--max-loras-per-batch"
+        env: "CAMA_SGL_CONFIG_MAX_LORAS_PER_BATCH"
+        default: "8"
+        required: false
+
+      - flag: "--lora-backend"
+        env: "CAMA_SGL_CONFIG_LORA_BACKEND"
+        default: "triton"
+        required: false
+        choices: ["triton", "csgmv", "ascend", "torch_native"]
+
+  - flag: "--enable-priority-scheduling"
+    enabled_if:
+      env: "CAMA_SGL_CONFIG_ENABLE_PRIORITY_SCHEDULING"
+      values: ["true", "1", "yes", "on"]
+
+  - flag: "--enable-dp-attention"
+    enabled_if:
+      env: "CAMA_SGL_CONFIG_ENABLE_DP_ATTENTION"
+      values: ["true", "1", "yes", "on"]
+
+  - flag: "--enable-symmetrical-memory"
+    enabled_if:
+      env: "CAMA_SGL_CONFIG_ENABLE_SYMM_MEM"
+      values: ["true", "1", "yes", "on"]
+
+# Logging and monitoring
+logging:
+  - flag: "--log-level"
+    env: "CAMA_SGL_CONFIG_LOG_LEVEL"
+    required: false
+    choices: ["debug", "info", "warning", "error", "critical"]
+
+  - flag: "--log-requests"
+    enabled_if:
+      env: "CAMA_SGL_CONFIG_LOG_REQUESTS"
+      values: ["true", "1", "yes", "on"]
+
+  - flag: "--log-requests-level"
+    env: "CAMA_SGL_CONFIG_LOG_REQUESTS_LEVEL"
+    required: false
+    choices: ["0", "1", "2", "3"]
+
+  - flag: "--log-requests-format"
+    env: "CAMA_SGL_CONFIG_LOG_REQUESTS_FORMAT"
+    required: false
+    choices: ["text", "json"]
+
+  - flag: "--enable-request-time-stats-logging"
+    enabled_if:
+      env: "CAMA_SGL_CONFIG_ENABLE_REQUEST_TIME_STATS"
+      values: ["true", "1", "yes", "on"]
+
+  - flag: "--show-time-cost"
+    enabled_if:
+      env: "CAMA_SGL_CONFIG_SHOW_TIME_COST"
+      values: ["true", "1", "yes", "on"]
+
+# Server settings
+server:
+  - flag: "--served-model-name"
+    env: "CAMA_SGL_CONFIG_SERVED_MODEL_NAME"
+    required: false
+
+  - flag: "--api-key"
+    env: "CAMA_SGL_CONFIG_API_KEY"
+    required: false
+
+  - flag: "--max-running-requests"
+    env: "CAMA_SGL_CONFIG_MAX_RUNNING_REQUESTS"
+    required: false
+
+  - flag: "--max-queued-requests"
+    env: "CAMA_SGL_CONFIG_MAX_QUEUED_REQUESTS"
+    required: false
+
+  - flag: "--schedule-policy"
+    env: "CAMA_SGL_CONFIG_SCHEDULE_POLICY"
+    required: false
+    choices: ["lpm", "random", "fcfs", "dfs-weight", "lof", "priority"]
+
+  - flag: "--max-total-tokens"
+    env: "CAMA_SGL_CONFIG_MAX_TOTAL_TOKENS"
+    required: false
+
+# Memory and performance
+memory:
+  - flag: "--mem-fraction-static"
+    env: "CAMA_SGL_CONFIG_MEM_FRACTION_STATIC"
+    required: false
+
+  - flag: "--page-size"
+    env: "CAMA_SGL_CONFIG_PAGE_SIZE"
+    required: false
+
+  - flag: "--kv-cache-dtype"
+    env: "CAMA_SGL_CONFIG_KV_CACHE_DTYPE"
+    required: false
+    choices: ["auto", "fp8_e5m2", "fp8_e4m3", "bf16", "bfloat16", "fp4_e2m1"]
+
+  - flag: "--chunked-prefill-size"
+    env: "CAMA_SGL_CONFIG_CHUNKED_PREFILL_SIZE"
+    required: false
+
+  - flag: "--max-prefill-tokens"
+    env: "CAMA_SGL_CONFIG_MAX_PREFILL_TOKENS"
+    required: false
+
+  - flag: "--enable-mixed-chunk"
+    env: "CAMA_SGL_CONFIG_ENABLE_MIXED_CHUNK"
+    required: false
+    flag_only : true
+
+# Sampling and generation
+sampling:
+  - flag: "--sampling-backend"
+    env: "CAMA_SGL_CONFIG_SAMPLING_BACKEND"
+    required: false
+    choices: ["flashinfer", "pytorch", "ascend"]
+
+  - flag: "--grammar-backend"
+    env: "CAMA_SGL_CONFIG_GRAMMAR_BACKEND"
+    required: false
+    choices: ["xgrammar", "outlines", "llguidance", "none"]
+
+# Model specific options
+model:
+  - flag: "--tokenizer-path"
+    env: "CAMA_SGL_CONFIG_TOKENIZER_PATH"
+    required: false
+
+  - flag: "--trust-remote-code"
+    enabled_if:
+      env: "CAMA_SGL_CONFIG_TRUST_REMOTE_CODE"
+      values: ["true", "1", "yes", "on"]
+
+  - flag: "--load-format"
+    env: "CAMA_SGL_CONFIG_LOAD_FORMAT"
+    required: false
+    choices: ["auto", "pt", "safetensors", "npcache", "dummy", "sharded_state", "gguf", "bitsandbytes", "layered", "flash_rl", "remote", "remote_instance", "fastsafetensors", "private"]
+
+  - flag: "--quantization"
+    env: "CAMA_SGL_CONFIG_QUANTIZATION"
+    required: false
+    choices: ["awq", "fp8", "gptq", "marlin", "gptq_marlin", "awq_marlin", "bitsandbytes", "gguf", "modelopt", "modelopt_fp8", "modelopt_fp4", "petit_nvfp4", "w8a8_int8", "w8a8_fp8", "moe_wna16", "qoq", "w4afp8", "mxfp4", "auto-round", "compressed-tensors", "modelslim"]
+
+  - flag: "--chat-template"
+    env: "CAMA_SGL_CONFIG_CHAT_TEMPLATE"
+    required: false
+
+# Additional environment variables to track (for warning about unused vars).
+# CAMA_SGL_CONFIG_CUDA_VISIBLE_DEVICES is deliberately not listed here: it's
+# consumed directly by sglang_entrypoint.sh (exported as CUDA_VISIBLE_DEVICES
+# for the launched process), not merely "tracked".
+tracked_env_vars:
+  - "CAMA_SGL_CONFIG_SGLANG_TP"
+  - "CAMA_SGL_CONFIG_HICACHE_BACKEND"
+  - "CAMA_SGL_CONFIG_MODEL_NAME"

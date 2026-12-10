@@ -26,6 +26,11 @@ from ..base import (
     CollectorSpec,
     register_collector,
 )
+from ..server_metrics import (
+    is_vllm_metric_line,
+    translate_vllm_scrape,
+    vllm_kv_elems_per_token,
+)
 
 log = logging.getLogger("amoprof.collectors.sglang")
 
@@ -38,9 +43,11 @@ _SERVER_INFO_MIN_S = float(os.environ.get("AMOPROF_SGLANG_SERVER_INFO_MIN_S", "3
 
 def _fetch_metrics_once(port: int, debug: bool = False,
                         debug_path: str | None = None,
-                        host: str = "127.0.0.1") -> dict:
+                        host: str = "127.0.0.1",
+                        vllm_kv_elems_per_token: int = 0,
+                        vllm_model_dtype: str = "bfloat16") -> dict:
     """
-    Fetch one Prometheus snapshot from SGLang /metrics.
+    Fetch one Prometheus snapshot from SGLang (or vLLM) /metrics.
 
     Correctly parses:
       - Plain gauges:      sglang:gen_throughput 3.05
@@ -50,6 +57,9 @@ def _fetch_metrics_once(port: int, debug: bool = False,
 
     Returns a flat dict where labeled metrics get key metric_name[label=value].
     Counter/histogram pairs are preserved for delta computation in the sampler.
+    vLLM `vllm:` lines are translated to the same canonical sglang: keys by
+    server_metrics.translate_vllm_scrape, and "_server_type" is set to
+    "vllm"; it is popped by the sampler before the sample is stored.
     When debug is enabled, scrape diagnostics are added to the result and also
     appended to debug_path when provided.
     """
@@ -72,6 +82,18 @@ def _fetch_metrics_once(port: int, debug: bool = False,
             scrape_bytes = len(raw.encode("utf-8", errors="replace"))
             lines = raw.splitlines()
             _dbg(f"scrape_success=1 scrape_bytes={scrape_bytes} total_lines={len(lines)}")
+            vllm_lines = [ln for ln in lines if is_vllm_metric_line(ln)]
+            if vllm_lines:
+                translated = translate_vllm_scrape(
+                    vllm_lines, kv_elems_per_token=vllm_kv_elems_per_token,
+                    model_dtype=vllm_model_dtype)
+                result.update(translated)
+                result["_server_type"] = "vllm"
+                matched_lines += len(vllm_lines)
+                ttft_lines += sum(1 for ln in vllm_lines if "time_to_first_token" in ln)
+                metric_lines += len(vllm_lines)
+                lines = [ln for ln in lines if not is_vllm_metric_line(ln)]
+                _dbg(f"vllm_lines={len(vllm_lines)} translated_keys={len(translated)}")
             for line in lines:
                 if line.startswith("#") or not line.strip():
                     continue
@@ -239,6 +261,16 @@ class SGLangMetricsSampler(BaseCollector):
             _si_iv = float("inf")
         globals()["_SERVER_INFO_MIN_S"] = _si_iv
 
+        # vLLM reports KV offload traffic in bytes; the canonical schema counts
+        # tokens, so the served model's KV size per token is needed.
+        _model_cfg: dict = {}
+        if getattr(args, "model_path", ""):
+            try:
+                from ..cli import _read_model_config
+                _model_cfg = _read_model_config(args.model_path)
+            except Exception as e:
+                log.warning("vLLM KV bytes/token: could not read --model-path: %s", e)
+
         return cls(
             port=int(getattr(args, "sglang_port", 0) or 0),
             interval_s=(float(getattr(args, "sglang_metrics_interval_s", 0) or 0)
@@ -247,15 +279,23 @@ class SGLangMetricsSampler(BaseCollector):
             host=str(getattr(args, "sglang_host", "127.0.0.1") or "127.0.0.1"),
             debug=bool(getattr(args, "debug_sglang", False)),
             debug_path=str(ctx.get("raw_dir", ".")) + "/sglang_debug.log",
+            vllm_kv_elems_per_token=vllm_kv_elems_per_token(_model_cfg),
+            vllm_model_dtype=str(_model_cfg.get("torch_dtype") or "bfloat16"),
         )
 
     def __init__(self, port: int, interval_s: float = 1.0,
                  host: str = "127.0.0.1",
                  debug: bool = False, debug_path: str | None = None,
-                 server_info_interval_s: float = 300.0):
+                 server_info_interval_s: float = 300.0,
+                 vllm_kv_elems_per_token: int = 0,
+                 vllm_model_dtype: str = "bfloat16"):
         self.port     = port
         self.host     = host
         self.interval = interval_s
+        self.vllm_kv_elems_per_token = int(vllm_kv_elems_per_token)
+        self.vllm_model_dtype = vllm_model_dtype
+        # "sglang" until a scrape shows vLLM metrics.
+        self.server_type = "sglang"
         # /get_server_info is NOT polled here.  SGLang exports both gauges we
         # wanted from it — sglang:cache_hit_rate and sglang:token_usage — on
         # /metrics, which this collector already scrapes and parses
@@ -289,33 +329,35 @@ class SGLangMetricsSampler(BaseCollector):
             return self._t_end - self._t_start
         return 0.0
 
+    def _sample_once(self):
+        s = _fetch_metrics_once(self.port, self.debug, self.debug_path, host=self.host,
+                                vllm_kv_elems_per_token=self.vllm_kv_elems_per_token,
+                                vllm_model_dtype=self.vllm_model_dtype)
+        if s:
+            s = dict(s)
+            if s.pop("_server_type", None) == "vllm":
+                self.server_type = "vllm"
+            s["ts"] = time.time()
+            self._samples.append(s)
+
     def start(self):
         self._stop.clear()
         self._samples.clear()
         self._t_start = time.time()
-        s = _fetch_metrics_once(self.port, self.debug, self.debug_path, host=self.host)
-        if s:
-            s = dict(s)
-            s["ts"] = time.time()
-            self._samples.append(s)
+        self._sample_once()
+        if self.server_type == "vllm" and self.vllm_kv_elems_per_token <= 0:
+            log.warning("vLLM detected but KV bytes/token is unknown (pass --model-path); "
+                        "L1<->L2 offload traffic is recorded in bytes only")
         self._thread = threading.Thread(target=self._poll, daemon=True)
         self._thread.start()
 
     def _poll(self):
         while not self._stop.wait(self.interval):
-            s = _fetch_metrics_once(self.port, self.debug, self.debug_path, host=self.host)
-            if s:
-                s = dict(s)
-                s["ts"] = time.time()
-                self._samples.append(s)
+            self._sample_once()
 
     def stop(self) -> dict:
         self._stop.set()
-        s = _fetch_metrics_once(self.port, self.debug, self.debug_path, host=self.host)
-        if s:
-            s = dict(s)
-            s["ts"] = time.time()
-            self._samples.append(s)
+        self._sample_once()
         self._t_end = time.time()
         if self._thread:
             self._thread.join(timeout=3)
@@ -413,8 +455,14 @@ class SGLangMetricsSampler(BaseCollector):
         utilization         = mn("sglang:utilization")
         kv_cache_hit_rate   = last.get("sglang:cache_hit_rate",
                               last.get("sglang:cache_hit_rate[cache=0]", 0.0))
+        if not kv_cache_hit_rate and self.server_type == "vllm":
+            # vLLM has no hit-rate gauge: token-weighted hits over prompt tokens.
+            d_hit = sum(delta(k) for k in last if k.startswith("sglang:cached_tokens_total["))
+            d_prompt = delta("sglang:prompt_tokens_total")
+            kv_cache_hit_rate = d_hit / d_prompt if d_prompt > 0 else 0.0
 
         return {
+            "server_type":             self.server_type,
             # ── Current 5 fields (unchanged interface) ────────────────────────
             "ai_op_type":              op,
             "ai_op_prefill_tok_s":     round(rt_prefill_compute / max(n, 1), 2),

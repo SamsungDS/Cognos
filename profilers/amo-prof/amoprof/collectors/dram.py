@@ -77,7 +77,8 @@ class DramMonitor(BaseCollector):
     """
     Polls host DRAM usage from /proc/meminfo every interval_s seconds.
     Reports:
-      dram_used_gb_mean / peak   — average and peak used DRAM
+      dram_used_gb_mean / peak   — average and peak used DRAM (incl. Shmem)
+      dram_shmem_gb_mean         — shared memory (/dev/shm, tmpfs) part of used
       dram_free_gb_mean          — average free DRAM
       dram_util_pct_mean         — used / total %
       dram_available_gb_mean     — MemAvailable (excludes cache/buffers)
@@ -104,12 +105,19 @@ class DramMonitor(BaseCollector):
             available = info.get("MemAvailable", free)
             buffers   = info.get("Buffers",      0)
             cached    = info.get("Cached",       0)
-            used      = total - free - buffers - cached
+            # Shmem (tmpfs, /dev/shm, shared anonymous mappings) is counted
+            # inside Cached but cannot be reclaimed, so it is resident memory,
+            # not cache — the same accounting htop uses.  vLLM's CPU KV offload
+            # tier is a /dev/shm mapping: without this it vanished from "used"
+            # and capped the L2 residency estimate at a fraction of its size.
+            shmem     = info.get("Shmem",        0)
+            used      = total - free - buffers - (cached - shmem)
             return {
                 "total_gb":     round(total, 2),
                 "used_gb":      round(max(used, 0), 2),
                 "free_gb":      round(free, 2),
                 "available_gb": round(available, 2),
+                "shmem_gb":     round(shmem, 2),
                 "util_pct":     round(max(used, 0) / max(total, 1) * 100, 1),
             }
         except Exception:
@@ -158,6 +166,7 @@ class DramMonitor(BaseCollector):
             "dram_used_gb_peak":     pk("used_gb"),
             "dram_free_gb_mean":     m("free_gb"),
             "dram_available_gb_mean":m("available_gb"),
+            "dram_shmem_gb_mean":    m("shmem_gb"),
             "dram_util_pct_mean":    m("util_pct"),
             "dram_util_pct_peak":    pk("util_pct"),
             "dram_delta_gb":         round(last.get("used_gb", 0) -

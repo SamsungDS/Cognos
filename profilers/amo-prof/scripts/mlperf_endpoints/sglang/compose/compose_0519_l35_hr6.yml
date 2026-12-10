@@ -1,0 +1,5 @@
+services:
+  sglang_service:
+    image: cognos-sglang:0.5.19-mc0312
+    env_file: !override
+      - sglang_compose/sglang_current_0519_l35_hr6.env

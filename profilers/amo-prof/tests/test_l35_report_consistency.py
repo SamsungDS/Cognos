@@ -161,33 +161,31 @@ def main() -> int:
         _kvg = tl["KV cache generated this run"]
         _check("the tile is no longer 'not collected'", _kvg[0]
                != "not collected", True)
-        _check("prompt is prefill_cache + prefill_compute",
-               f"{CACHED + COMPUTE:,} prompt" in _kvg[1], True)
-        _check("cached is the prefill_cache mode",
-               f"{CACHED:,} cached" in _kvg[1], True)
+        # Computed prompt is the realtime prefill_compute counter -- the
+        # family Token_Reuse_Density's numerator and the End Report use
+        # (metric_kernels.token_reuse_inputs).
+        _check("computed prompt is the prefill_compute mode",
+               f"{COMPUTE:,} computed prompt (Δrealtime_tokens_total"
+               "{mode=prefill_compute})" in _kvg[1], True)
         _check("decode is the decode mode",
                f"{DECODE:,} decode" in _kvg[1], True)
         _check("so the computed total is compute + decode",
                f"{COMPUTE + DECODE:,} tokens of KV actually computed"
                in _kvg[1], True)
-        _check("and the derivation is named, not silently substituted",
-               "prompt derived as" in _kvg[1], True)
-        _check("saying which counter is absent",
-               "sglang_prompt_tokens_total is not exported here" in _kvg[1],
-               True)
-        _check("and the same for decode",
-               "sglang_generation_tokens_total is not exported here"
-               in _kvg[1], True)
-        # A deployment that DOES export the cumulative counters must still
-        # prefer them: they are the counters the formula is written against.
+        _check("and decode says it is a lower bound when generation is absent",
+               "decode from Δrealtime_tokens_total{mode=decode}" in _kvg[1]
+               and "lower bound" in _kvg[1], True)
+        # A deployment that also exports the per-request counters still uses
+        # the realtime family: mixing the two put the Executive and End Report
+        # Token_Reuse_Density 1.2x apart on one run.
         _tlc = _tiles(_b(_mk(tmp / "cum", with_cumulative=True),
                          run_label="cum"))
-        _check("a run with the cumulative counters uses those instead",
-               "prompt derived as"
-               in _tlc["KV cache generated this run"][1], False)
-        _check("and reports their larger prompt total",
+        _check("a run with the cumulative counters still uses the realtime ones",
+               f"{COMPUTE:,} computed prompt"
+               in _tlc["KV cache generated this run"][1], True)
+        _check("and does not take prompt − cached from them",
                "90,000,000 prompt" in _tlc["KV cache generated this run"][1],
-               True)
+               False)
 
         print("\n1b. Whichever way the label was expanded into a column")
         # The column name depends on how the fetch flattened the Prometheus

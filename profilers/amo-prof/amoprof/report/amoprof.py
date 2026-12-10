@@ -47,6 +47,13 @@ try:
         resolve_kv_bytes_per_token as _k_resolve_kv,
         window_counter_delta as _k_window_counter_delta,
         token_reuse_density as _k_token_reuse_density,
+        token_reuse_inputs as _k_token_reuse_inputs,
+        window_counter_series as _k_window_counter_series,
+        kv_tier_read_cost as _k_kv_tier_read_cost,
+        resolve_gpu_hbm as _k_resolve_gpu_hbm,
+        hbm_bandwidth_from_activity as _k_hbm_bw_from_activity,
+        model_params_from_name as _k_model_params_from_name,
+        gpu_hbm_bandwidth_gbs as _k_gpu_hbm_bw, pcie_bandwidth_gbs as _k_pcie_bw,
         resolve_latency_percentile as _k_resolve_pct,
         vet_device_bw_peak as _k_vet_bw, vet_queue_depth as _k_vet_qd,
         counter_window_total as _k_counter_total,
@@ -67,6 +74,13 @@ except Exception:  # pragma: no cover - standalone/bundled execution
         resolve_kv_bytes_per_token as _k_resolve_kv,
         window_counter_delta as _k_window_counter_delta,
         token_reuse_density as _k_token_reuse_density,
+        token_reuse_inputs as _k_token_reuse_inputs,
+        window_counter_series as _k_window_counter_series,
+        kv_tier_read_cost as _k_kv_tier_read_cost,
+        resolve_gpu_hbm as _k_resolve_gpu_hbm,
+        hbm_bandwidth_from_activity as _k_hbm_bw_from_activity,
+        model_params_from_name as _k_model_params_from_name,
+        gpu_hbm_bandwidth_gbs as _k_gpu_hbm_bw, pcie_bandwidth_gbs as _k_pcie_bw,
         resolve_latency_percentile as _k_resolve_pct,
         vet_device_bw_peak as _k_vet_bw, vet_queue_depth as _k_vet_qd,
         counter_window_total as _k_counter_total,
@@ -345,6 +359,51 @@ def _l3_tier_replacements(l3_backend_class: str = "") -> dict:
     return replacements
 
 
+# End Report sections about the KV backing tier (L3 local SSD / L3.5 store),
+# by the HTML comment that opens each one in build_html().  Host block-device
+# sections (NVMe I/O workload, block-layer profile, queue depth) are not here:
+# they describe the --ssd-device disk whether or not it holds KV.
+_L3_ONLY_SECTIONS = (
+    "§G CROSS-LAYER KPIs",
+    "CROSS-LAYER KPIs (§G)",
+    "A1 · Hardware — SSD Requirement Summary",
+    "A1 · Hardware — Endurance Projection",
+    "A2 · I/O drivers — KVSSD I/O",
+    "KV$ L3 (local storage): Per-Stream & Temporal Analysis",
+    "KV$ L3 (local storage): Hot/Cold LBA Region Analysis",
+    "L3 TIER COST CARD",
+    "L3 TIER COST SENTENCE",
+)
+
+_TAG_RE = re.compile(r"<(/?)(div|details|span)\b[^>]*>", re.I)
+
+
+def _drop_marked_sections(html_text: str, markers) -> str:
+    """Remove each section opened by `<!-- <marker>... -->`: the comment and
+    the element that follows it, through its matching close tag."""
+    for marker in markers:
+        while True:
+            start = html_text.find("<!-- " + marker)
+            if start < 0:
+                break
+            comment_end = html_text.find("-->", start)
+            if comment_end < 0:
+                break
+            pos, depth, end = comment_end + 3, 0, -1
+            for m in _TAG_RE.finditer(html_text, pos):
+                # Only whitespace may sit between the marker and its element.
+                if depth == 0 and html_text[pos:m.start()].strip():
+                    break
+                depth += -1 if m.group(1) else 1
+                if depth == 0:
+                    end = m.end()
+                    break
+            # A marker with no element of its own (an empty section) is
+            # removed alone.
+            html_text = html_text[:start] + html_text[end if end > 0 else comment_end + 3:]
+    return html_text
+
+
 def _amoprof_storage_label_cleanup(html_text: str, l3_backend_class: str = "") -> str:
     """Normalize visible L3/L3.5 labels consistently.
 
@@ -420,54 +479,15 @@ BG2     = "#ffffff"
 BG3     = "#f1f5f9"
 BORDER  = "#cbd5e1"
 
-def _amoprof_parse_launch_arg(launch: str, *names: str) -> str:
-    if not launch:
-        return ""
-    for name in names:
-        pat = r'(?<!\S)' + re.escape(name) + r'(?:=|\s+)(?:"([^"]+)"|\'([^\']+)\'|([^\s]+))'
-        m = re.search(pat, str(launch))
-        if m:
-            return next((g for g in m.groups() if g), "").strip()
-    return ""
-
-
-def _amoprof_missing(v) -> bool:
-    return v is None or str(v).strip() in ("", "?", "unknown", "None", "null", "N/A")
-
-
-def _amoprof_augment_setup_from_launch(setup: dict) -> dict:
-    if not isinstance(setup, dict):
-        setup = {}
-    out = dict(setup)
-    launch = str(out.get("Launch command") or out.get("launch_command") or out.get("Command") or out.get("Reference launch command") or "")
-    if launch and _amoprof_missing(out.get("Launch command")):
-        out["Launch command"] = launch
-    mapping = [
-        ("Model", ("--model", "--model-path")),
-        ("TP size", ("--tensor-parallel-size", "--tp-size", "--tp")),
-        ("DP size", ("--data-parallel-size", "--dp-size", "--dp")),
-        ("mem-fraction-static", ("--mem-fraction-static",)),
-        ("Page size", ("--page-size",)),
-        ("KV cache dtype", ("--kv-cache-dtype",)),
-        ("Chunked prefill size", ("--chunked-prefill-size",)),
-        ("HiCache size", ("--hicache-size",)),
-        ("HiCache IO backend", ("--hicache-io-backend",)),
-        ("HiCache mem layout", ("--hicache-mem-layout",)),
-        ("HiCache storage backend", ("--hicache-storage-backend",)),
-        ("HiCache write policy", ("--hicache-write-policy",)),
-        ("HiCache storage prefetch policy", ("--hicache-storage-prefetch-policy",)),
-        ("Attention backend", ("--attention-backend",)),
-        ("CUDA graph max batch size", ("--cuda-graph-max-bs",)),
-        ("Host", ("--host",)),
-        ("Port", ("--port",)),
-    ]
-    lower_keys = {str(k).lower(): k for k in out.keys()}
-    for label, flags in mapping:
-        val = _amoprof_parse_launch_arg(launch, *flags)
-        existing_key = lower_keys.get(label.lower())
-        if val and (existing_key is None or _amoprof_missing(out.get(existing_key))):
-            out[label] = val
-    return out
+# Setup reconciliation is shared with the other two tabs (common_kpis).
+try:
+    from amoprof.report.common_kpis import (
+        _amoprof_parse_launch_arg, _amoprof_missing, _amoprof_augment_setup_from_launch,
+        resolve_page_size, setup_display_value)
+except Exception:  # direct-script fallback
+    from common_kpis import (  # type: ignore
+        _amoprof_parse_launch_arg, _amoprof_missing, _amoprof_augment_setup_from_launch,
+        resolve_page_size, setup_display_value)
 
 
 PREFILL = "#f97316"
@@ -1278,10 +1298,10 @@ def _prom_discover_targets(base_url: str,
 
     Returns dict like:
       {
-        "sglang":        ["testhost203.example.com:30000"],
-        "dcgm":          ["testhost203.example.com:9400"],
-        "node":          ["testhost203.example.com:9100"],
-        "ipmi_exporter": ["testhost203.example.com:9290"],
+        "sglang":        ["testhost203.domain.com:30000"],
+        "dcgm":          ["testhost203.domain.com:9400"],
+        "node":          ["testhost203.domain.com:9100"],
+        "ipmi_exporter": ["testhost203.domain.com:9290"],
       }
     """
     try:
@@ -2051,7 +2071,8 @@ def _prom_find_active_spans(base_url: str, liveness_metric: str,
     return out
 
 
-def _prom_extract_server_info(base_url: str, t_start: float, t_end: float) -> dict:
+def _prom_extract_server_info(base_url: str, t_start: float, t_end: float,
+                              selector: str = "") -> dict:
     """Derive real server/setup info from SGLang Prometheus metric labels.
 
     SGLang metrics carry the live server configuration as labels — e.g.
@@ -2083,10 +2104,14 @@ def _prom_extract_server_info(base_url: str, t_start: float, t_end: float) -> di
 
     at = t_end  # sample at window end; labels are stable across the run
     # Any sglang series carries the identity labels. num_running_reqs is ubiquitous.
-    rows = (_instant("sglang:num_running_reqs", at)
-            or _instant("sglang_num_running_reqs", at)
-            or _instant("sglang:gen_throughput", at)
-            or _instant("sglang_gen_throughput", at))
+    # Scoped to the analysed instance: unscoped, rows[0] was whichever server
+    # answered first, and a testhost202 Qwen report showed testhost201 gemma's model path
+    # and host (and its ranks counted toward TP).
+    _sel = selector or ""
+    rows = (_instant("sglang:num_running_reqs" + _sel, at)
+            or _instant("sglang_num_running_reqs" + _sel, at)
+            or _instant("sglang:gen_throughput" + _sel, at)
+            or _instant("sglang_gen_throughput" + _sel, at))
     if rows:
         lbl = rows[0].get("metric", {})
         if lbl.get("model_name"):
@@ -2128,7 +2153,8 @@ def _prom_extract_server_info(base_url: str, t_start: float, t_end: float) -> di
             info["EP size"] = str(ep)
 
     # KV page configuration.
-    cfg = _instant("sglang:cache_config_info", at) or _instant("sglang_cache_config_info", at)
+    cfg = (_instant("sglang:cache_config_info" + _sel, at)
+           or _instant("sglang_cache_config_info" + _sel, at))
     if cfg:
         lbl = cfg[0].get("metric", {})
         if lbl.get("page_size"):
@@ -2175,7 +2201,8 @@ def _combine_rank_series(df: "pd.DataFrame") -> "tuple[pd.DataFrame, list]":
         for c in wide.columns:
             t = _k_counter_total([wide[c].dropna().tolist()])
             deltas.append(t["total"] if t["present"] else float("nan"))
-        rule = _k_rank_combine_rule(deltas)
+        # Series that name their dp_rank hold one DP replica's ranks here.
+        rule = _k_rank_combine_rule(deltas, replicas="dp_rank" in set_cols)
         rules.append(rule)
         parts.append(wide.sum(axis=1, min_count=1) if rule["rule"] == "sum"
                      else wide.max(axis=1))
@@ -2262,8 +2289,8 @@ def collect_from_prometheus_api(
         output_dir    : If set, write raw CSVs for offline re-analysis
         instance      : Filter to a specific Prometheus instance label.
                         Matches the 'instance' label in your metrics.
-                        Example: "testhost203.example.com:30000"
-                        Equivalent to: {instance="testhost203.example.com:30000"}
+                        Example: "testhost203.domain.com:30000"
+                        Equivalent to: {instance="testhost203.domain.com:30000"}
         job           : Filter to a specific Prometheus job label.
                         Example: "sglang", "dcgm", "node_exporter"
         extra_labels  : Any additional label filters as a dict.
@@ -2271,15 +2298,15 @@ def collect_from_prometheus_api(
                         Multiple labels are ANDed together.
 
     Label filter examples:
-        --prom-instance testhost203.example.com:30000
-          → {instance="testhost203.example.com:30000"}
+        --prom-instance testhost203.domain.com:30000
+          → {instance="testhost203.domain.com:30000"}
 
-        --prom-instance testhost203.example.com:30000 --prom-job sglang
-          → {instance="testhost203.example.com:30000",job="sglang"}
+        --prom-instance testhost203.domain.com:30000 --prom-job sglang
+          → {instance="testhost203.domain.com:30000",job="sglang"}
 
         curl equivalent:
           curl -G 'http://1.2.3.21:9090/api/v1/query' \\
-            --data-urlencode 'query={instance="testhost203.example.com:30000"}'
+            --data-urlencode 'query={instance="testhost203.domain.com:30000"}'
 
     Returns:
         data dict compatible with extract_metrics()
@@ -2532,24 +2559,36 @@ def collect_from_prometheus_api(
             _spec2.loader.exec_module(_sm)
             VLLM_TO_CANONICAL = _sm.VLLM_TO_CANONICAL
             VLLM_HISTOGRAM_BASES = _sm.VLLM_HISTOGRAM_BASES
+        try:
+            from amoprof.server_metrics import VLLM_PREFERRED_NAMES
+        except Exception:
+            VLLM_PREFERRED_NAMES = {}
 
         print("  Fetching vLLM metrics...", end=" ", flush=True)
         hist_bases = set(VLLM_HISTOGRAM_BASES)
         for vllm_name, canon in VLLM_TO_CANONICAL.items():
+            # Newer vLLM name first, then the name the map is keyed on.
+            names = [n for n in (VLLM_PREFERRED_NAMES.get(vllm_name), vllm_name) if n]
             if vllm_name in hist_bases:
                 # Histogram → fetch _sum/_count counter pair, store under canonical
-                for suffix in ("_sum", "_count"):
-                    full = f"{vllm_name}{suffix}"
-                    if _has(full):
-                        df = _qr(full)
-                        if not df.empty:
-                            sg_dfs[f"{canon}{suffix}"] = df
+                for name in names:
+                    if not _has(f"{name}_count"):
+                        continue
+                    for suffix in ("_sum", "_count"):
+                        full = f"{name}{suffix}"
+                        if _has(full):
+                            df = _qr(full)
+                            if not df.empty:
+                                sg_dfs[f"{canon}{suffix}"] = df
+                    break
             else:
                 # Gauge / counter → fetch directly, store under canonical name.
-                if _has(vllm_name):
-                    df = _qr(vllm_name)
-                    if not df.empty:
-                        sg_dfs[canon] = df
+                for name in names:
+                    if _has(name):
+                        df = _qr(name)
+                        if not df.empty:
+                            sg_dfs[canon] = df
+                        break
         print(f"OK ({len(sg_dfs)} series; vLLM→canonical)")
     else:
         print("  Fetching SGLang metrics...", end=" ", flush=True)
@@ -3764,7 +3803,7 @@ def collect_from_prometheus_api(
     # setup table reflects this server (model, instance, TP/PP/EP, page size)
     # instead of falling back to a fabricated default profile.
     try:
-        _server_info = _prom_extract_server_info(base, t_start, t_end)
+        _server_info = _prom_extract_server_info(base, t_start, t_end, selector=selector)
     except Exception:
         _server_info = {}
     _detected_model = _server_info.get("Model", "unknown")
@@ -7775,7 +7814,8 @@ class Metrics:
     gpu_util_total_samples: int = 0
     gpu_util_active_samples: int = 0
     hbm_util_pct: float = 0
-    hbm_used_mb_mean: float = 0
+    hbm_used_mb_mean: float = 0         # per serving GPU (TP x DP), MiB
+    hbm_used_source: str = ""
     hbm_total_mb: float = 40960
     gpu_power_mean_w: float = 0
     gpu_power_peak_w: float = 0
@@ -7843,6 +7883,13 @@ class Metrics:
                                        # from setup["L3 storage type"].
     l3_backend_class: str = "unknown"  # local_ssd / remote_mooncake / remote_storage / host_dram_only / unknown
     l3_configured: bool = False          # True only when setup/launch explicitly configures L3 storage
+
+    @property
+    def has_l3_tier(self) -> bool:
+        """A KV backing tier (local L3 or L3.5) is configured; mirrors
+        combined.py's `has_l3`.  Sections about that tier are hidden without it."""
+        return bool(self.l3_configured) and str(self.l3_backend_class).lower() in (
+            "local_ssd", "remote_mooncake", "remote_storage")
     l3_backend_display: str = "Unknown L3 backend"
     l3_backend_evidence: str = ""
     l3_has_local_block_mapping: bool = False
@@ -7878,9 +7925,10 @@ class Metrics:
     nvme_device_capacity_gb: float = 0.0  # NVMe device total raw capacity (GB)
     kv_l1_capacity_tokens: int = 0    # L1 HBM pool capacity (tokens)
     kv_l2_capacity_tokens: int = 0    # L2 DRAM pool capacity (tokens)
-    kv_l1_bw_gbs: float = 2000.0      # L1 bandwidth: A100 HBM2e GB/s
-    kv_l2_bw_gbs: float = 200.0       # L2 bandwidth: AMD EPYC DDR4 GB/s
-    kv_l3_bw_gbs: float = 3.5         # L3 (local storage) bandwidth: NVMe sequential read GB/s
+    kv_l1_bw_gbs: float = 0.0         # L1 read capability: HBM spec per GPU x TP (GB/s)
+    kv_l2_bw_gbs: float = 0.0         # L2->L1 capability: PCIe spec per GPU x TP (GB/s)
+    kv_l3_bw_gbs: float = 0.0         # L3 / L3.5 -> L2 capability, from setup only (GB/s)
+    kv_tier_cost: dict = field(default_factory=dict)  # one calculation, rendered everywhere
     kv_l1_read_lat_ms: float = 0      # ms to read one token's KV from L1 HBM
     kv_l2_read_lat_ms: float = 0      # ms to read one token's KV from L2 DRAM
     kv_l3_read_lat_ms: float = 0      # ms to read one token's KV from L3
@@ -7896,8 +7944,12 @@ class Metrics:
     # HBM bandwidth (GPU-side memory = HBM on A100, from nsys + TPOT derivation)
     hbm_read_bw_gbs: float = 0       # GB/s estimated during decode
     hbm_write_bw_gbs: float = 0      # GB/s estimated (writes ~ 10-15% of reads)
-    hbm_peak_bw_gbs: float = 2000.0  # A100 theoretical peak GB/s
-    hbm_bw_util_pct: float = 0       # % of peak HBM BW used
+    hbm_peak_bw_gbs: float = 0.0     # HBM spec of the GPU model (GB/s); 0 = unknown
+    hbm_peak_label: str = ""         # e.g. "A100 40 GB HBM2"
+    hbm_bw_util_pct: float = 0       # % of time the HBM interface was active (DCGM), or estimate % of peak
+    hbm_bw_source: str = ""          # "measured" (DCGM DRAM_ACTIVE) / "estimate" / "" (none)
+    hbm_bw_note: str = ""            # how the figure was obtained, shown under the tiles
+    hbm_serving_gpu_idx: list = field(default_factory=list)
     hbm_read_txn_M_s: float = 0      # millions of 64B cache-line reads/s
     hbm_write_txn_M_s: float = 0     # millions of 64B cache-line writes/s
     hbm_estimate_caveat: str = ""    # set when TPOT-derived BW is unreliable
@@ -7962,7 +8014,8 @@ class Metrics:
     sess_output_tok_ts: list = field(default_factory=list)
     sess_concurrent_ts: pd.DataFrame = field(default_factory=pd.DataFrame)
     # ── KV block (KV Cache Block) event metrics ───────────────────────────────────
-    kvb_block_size_tokens: int = 16       # tokens per KV block (SGLang default)
+    kvb_block_size_tokens: int = 16       # tokens per KV block = SGLang page size when known
+    kvb_block_size_source: str = ""       # where kvb_block_size_tokens came from
     kvb_block_size_mb: float = 0          # MB per block (block_tokens × bytes/tok)
     kvb_l1_pool_blocks: int = 0           # total KV blocks in L1 HBM pool
     kvb_l2_pool_blocks: int = 0           # total KV blocks in L2 DRAM pool
@@ -8245,6 +8298,122 @@ class Metrics:
     vmstat_ts: pd.DataFrame = field(default_factory=pd.DataFrame)
 
 
+_KV_L3_BW_KEYS = ("L3 read GB/s", "L3 read bandwidth GB/s", "l3_read_gbs")
+_KV_L35_BW_KEYS = ("L3.5 link GB/s", "L3.5 link bandwidth GB/s", "l35_link_gbs")
+
+
+def _setup_float(setup: dict, keys) -> float:
+    for k in keys:
+        v = (setup or {}).get(k)
+        try:
+            f = float(str(v).replace(",", "").split()[0]) if v not in (None, "") else 0.0
+        except (TypeError, ValueError, IndexError):
+            f = 0.0
+        if f > 0:
+            return f
+    return 0.0
+
+
+def _resolve_kv_tier_cost(m, data, *, sg_ts_df, l1_cap, l2_cap, l2_used, l3_resident_gb):
+    """Per-tier KV read cost, computed once into m.kv_tier_cost.
+
+    Bandwidths are capabilities of the path a cached token takes back to the
+    GPU, never a utilisation reading:
+      L1          HBM spec of the GPU model, one HBM per TP rank
+      L2 -> L1    PCIe link spec of the GPU, one link per TP rank
+      L3 -> L2    local storage read GB/s from setup ("L3 read GB/s")
+      L3.5 -> L2  network link GB/s from setup ("L3.5 link GB/s")
+    A tier whose capability is not known is shown as omitted, not guessed.
+    Weights are resident tokens (capped at capacity); the request count is
+    the window delta the TTFT mean is computed from.
+    """
+    setup = getattr(m, "setup_details", {}) or {}
+    gcfg = data.get("gpu_config") if isinstance(data.get("gpu_config"), dict) else {}
+    kvb = float(m.kv_bytes_per_token or 0)
+    try:
+        tp = int(float(str(m.setup_tp_size).split()[0]))
+    except (TypeError, ValueError, IndexError):
+        tp = 0
+    tp_note = "" if tp > 0 else "TP size unknown — treated as 1"
+    tp = max(tp, 1)
+
+    gpu_name = str(gcfg.get("gpu_name") or setup.get("GPU") or "")
+    gpu_mem = float(gcfg.get("hbm_per_gpu_gb")
+                    or _setup_float(setup, ("GPU Memory per Device GB",)) or 0)
+    hbm_bw, hbm_lbl = _k_gpu_hbm_bw(gpu_name, gpu_mem)
+    tiers = [{"key": "L1", "name": "L1 HBM", "path": "HBM → GPU",
+              "bw_gbs": hbm_bw, "bw_label": f"{hbm_lbl} spec" if hbm_lbl else "",
+              "parallel": True, "resident_tokens": float(m.kv_l1_hbm_tokens or 0),
+              "capacity_tokens": float(l1_cap or 0),
+              "reason": "" if hbm_bw else
+              f"HBM bandwidth of GPU model '{gpu_name or 'unknown'}' is not known"}]
+
+    if (l2_cap or 0) > 0 or (l2_used or 0) > 0:
+        _gl = gcfg.get("gpus")
+        g0 = _gl[0] if isinstance(_gl, list) and _gl and isinstance(_gl[0], dict) else {}
+        pc_bw, pc_lbl = _k_pcie_bw(g0.get("pcie_gen_max"), g0.get("pcie_width_max"))
+        tiers.append({"key": "L2", "name": "L2 host DRAM", "path": "host DRAM → HBM over PCIe",
+                      "bw_gbs": pc_bw, "bw_label": pc_lbl, "parallel": True,
+                      "resident_tokens": float(l2_used or 0),
+                      "capacity_tokens": float(l2_cap or 0),
+                      "reason": "" if pc_bw else "PCIe generation / width not in gpu_config.json"})
+
+    cls = str(getattr(m, "l3_backend_class", "") or "").lower()
+    l35_avail = bool(getattr(m, "kv_l35_available", False))
+    # A backing tier is costed only when the report has one (Metrics.has_l3_tier),
+    # so this section and the hidden L3 / L3.5 sections cannot disagree.
+    _has_backing = bool(getattr(m, "has_l3_tier", True))
+    if not _has_backing:
+        pass
+    elif cls in ("remote_mooncake", "remote_storage"):
+        bw = _setup_float(setup, _KV_L35_BW_KEYS)
+        cap_gb = float(getattr(m, "kv_l35_capacity_gb", 0) or 0)
+        tiers.append({"key": "L3.5",
+                      "name": "L3.5 Mooncake" if (cls == "remote_mooncake" or l35_avail)
+                      else "L3.5 remote storage",
+                      "path": "remote store → host DRAM over the network",
+                      "bw_gbs": bw, "bw_label": "setup “L3.5 link GB/s”" if bw else "",
+                      "parallel": False,
+                      "resident_tokens": (float(getattr(m, "kv_l35_used_gb", 0) or 0) * 1e9 / kvb
+                                          if kvb else 0.0),
+                      "capacity_tokens": cap_gb * 1e9 / kvb if kvb else 0.0,
+                      "reason": "" if bw else
+                      "network link bandwidth not given — add “L3.5 link GB/s” to the setup file"})
+    else:                                   # local_ssd
+        bw = _setup_float(setup, _KV_L3_BW_KEYS)
+        cap_gb = float(getattr(m, "kv_l3_capacity_gb", 0) or 0)
+        tiers.append({"key": "L3", "name": "L3 SSD", "path": "local SSD → host DRAM",
+                      "bw_gbs": bw, "bw_label": "setup “L3 read GB/s”" if bw else "",
+                      "parallel": False,
+                      "resident_tokens": float(l3_resident_gb or 0) * 1e9 / kvb if kvb else 0.0,
+                      "capacity_tokens": cap_gb * 1e9 / kvb if kvb else 0.0,
+                      "reason": "" if bw else
+                      "storage read bandwidth not given — add “L3 read GB/s” to the setup file"})
+
+    requests = 0.0
+    if isinstance(sg_ts_df, pd.DataFrame) and not sg_ts_df.empty:
+        requests = float(_k_window_counter_delta(sg_ts_df.to_dict("records"),
+                                                 ["time_to_first_token_seconds_count"]) or 0)
+    cached = float(getattr(m, "reuse_reused_tokens", 0) or 0)
+
+    res = _k_kv_tier_read_cost(kv_bytes_per_token=kvb, tp=tp, tiers=tiers,
+                               cached_tokens=cached, requests=requests,
+                               ttft_ms=float(m.ttft_ms or 0))
+    res["tp_note"] = tp_note
+    res["gpu_name"] = gpu_name
+    m.kv_tier_cost = res
+
+    # Flat fields for the compare JSON and older readers: the same values.
+    by = {t["key"]: t for t in res["tiers"]}
+    l3 = by.get("L3") or by.get("L3.5") or {}
+    for i, t in (("1", by.get("L1", {})), ("2", by.get("L2", {})), ("3", l3)):
+        setattr(m, f"kv_l{i}_bw_gbs", float(t.get("eff_bw_gbs", 0) or 0))
+        setattr(m, f"kv_l{i}_read_lat_ms", float(t.get("per_token_ms", 0) or 0))
+        setattr(m, f"kv_l{i}_cost_per_req_ms", round(float(t.get("per_request_ms", 0) or 0), 3))
+        setattr(m, f"kv_ttft_l{i}_ms", round(float(t.get("ttft_ms", 0) or 0), 1))
+    m.kv_weighted_lat_ms = float(res["weighted_per_token_ms"])
+
+
 def extract_metrics(data: dict) -> Metrics:
     import numpy as _np
     import warnings as _warnings
@@ -8475,6 +8644,10 @@ def extract_metrics(data: dict) -> Metrics:
 
     def _apply_setup_defaults(details: dict) -> list:
         defaulted = []
+        # The reference profile is an SGLang launch; on a vLLM run every field
+        # it would fill (port 30000, HiCache file backend, ...) is wrong.
+        if "vllm" in str(details.get("Runtime") or getattr(m, "setup_runtime", "") or "").lower():
+            return defaulted
         # When a real model was observed (e.g. from Prometheus labels) and it is
         # NOT the DeepSeek reference model, suppress the model-specific fields of
         # the fabricated profile. Filling DeepSeek's launch command / parsers /
@@ -8635,6 +8808,10 @@ def extract_metrics(data: dict) -> Metrics:
             for _k, _v in _parsed_launch.items():
                 if _is_missing_setup_value(m.setup_details.get(_k)):
                     m.setup_details[_k] = str(_v)
+    # The launch command's flags replace placeholder values ("default") and
+    # disagreements are recorded -- before the reference profile is consulted,
+    # so a value the launch command states is never defaulted.
+    m.setup_details = _amoprof_augment_setup_from_launch(m.setup_details)
     _defaulted_setup_fields = _apply_setup_defaults(m.setup_details)
     if _defaulted_setup_fields:
         m.setup_details["Default profile"] = "SGLang DeepSeek-R1-70B HiCache reference launch; defaulted fields are assumed, not observed"
@@ -8649,6 +8826,25 @@ def extract_metrics(data: dict) -> Metrics:
     m.setup_context_length = m.setup_details.get("Context length", m.setup_details.get("context_length", m.setup_context_length))
     m.setup_page_size = m.setup_details.get("Page size", m.setup_page_size)
     m.setup_attention_backend = m.setup_details.get("Attention backend", m.setup_attention_backend)
+    # A KV block is one SGLang page.  Without this the block stayed at a fixed
+    # 16 tokens on a --page-size 64 run, so every blk/s figure and the block
+    # lifetime were off by 4x.  --kv-block-size still wins when given.
+    if _kvb_override <= 0:
+        try:
+            _ps_val, _ps_src, _ = resolve_page_size(m.setup_details)
+        except Exception:
+            _ps_val, _ps_src = None, ""
+        if _ps_val and _ps_val >= 1:
+            m.kvb_block_size_tokens = int(_ps_val)
+            m.kvb_block_size_source = _ps_src
+        else:
+            m.kvb_block_size_source = "assumed (page size not stated by any source)"
+    else:
+        m.kvb_block_size_source = "--kv-block-size"
+    # Device name from raw/gpu_config.json (nvidia-smi / amd-smi inventory).
+    _gcfg = data.get("gpu_config") if isinstance(data.get("gpu_config"), dict) else {}
+    if _gcfg.get("gpu_name"):
+        m.setup_gpu = str(_gcfg["gpu_name"])
 
     # Shared backend resolver: SGLang HiCache movement counters are logical.
     # Resolve destination before deciding whether backuped/prefetched
@@ -9098,6 +9294,22 @@ def extract_metrics(data: dict) -> Metrics:
     m.hbm_util_pct = max(0.0, min(100.0, float(gp.get("hbm_util_pct_mean", 0) or 0)))
     m.hbm_used_mb_mean = float(gp.get("hbm_used_mb_mean", 0))
     m.hbm_total_mb = float(gp.get("hbm_total_mb_per_gpu", 40960))
+    # gpu_summary's mean covers every GPU on the node; at TP=1 on 8 GPUs the
+    # seven idle ones pulled a 36 GB GPU down to 4.4 GB.  Use the serving
+    # GPUs' own mean, by the rule the Executive and Interactive tiles share.
+    _gts_hbm = data.get("gpu_timeseries")
+    if isinstance(_gts_hbm, pd.DataFrame) and not _gts_hbm.empty and "gpu_idx" in _gts_hbm.columns:
+        try:
+            _hbm_srv = _k_resolve_gpu_hbm(gp, m.setup_details, data.get("gpu_config") or {},
+                                          gpu_rows=_gts_hbm.to_dict("records"))
+            m.hbm_serving_gpu_idx = list(_hbm_srv.get("serving_gpu_idx") or [])
+            if _hbm_srv.get("serving_gpu_idx") and _hbm_srv["per_gpu_used_gb"] > 0:
+                m.hbm_used_mb_mean = _hbm_srv["per_gpu_used_gb"] * 1e9 / 1048576.0
+                m.hbm_used_source = _hbm_srv["used_source"]
+                if m.hbm_total_mb > 0:
+                    m.hbm_util_pct = max(0.0, min(100.0, m.hbm_used_mb_mean / m.hbm_total_mb * 100.0))
+        except Exception:
+            pass
     # Some DCGM/gpu_summary paths miss FB_TOTAL and leave the A100-40GB
     # fallback while FB_USED clearly belongs to a larger accelerator.  Avoid
     # impossible HBM reports such as 83 GB used / 40 GB total by promoting the
@@ -9911,11 +10123,14 @@ def extract_metrics(data: dict) -> Metrics:
     if isinstance(sg_ts_df, pd.DataFrame) and not sg_ts_df.empty:
         try:
             _rows = sg_ts_df.to_dict("records")
-            m.reuse_reused_tokens = _k_window_counter_delta(_rows, ["mode=prefill_cache"]) or 0.0
-            m.reuse_computed_tokens = _k_window_counter_delta(_rows, ["mode=prefill_compute"]) or 0.0
-            m.reuse_output_tokens = _k_window_counter_delta(_rows, ["generation_tokens_total"]) or 0.0
+            _tri = _k_token_reuse_inputs(_rows)
+            m.reuse_reused_tokens = _tri["reused"]
+            m.reuse_computed_tokens = _tri["computed"]
+            m.reuse_output_tokens = _tri["output"]
+            # Exact KiB per token, not the 0.1-rounded display field, so this
+            # matches the Executive figure to the token.
             _trd = _k_token_reuse_density(m.reuse_reused_tokens, m.reuse_computed_tokens,
-                                          m.reuse_output_tokens, m.kv_bytes_per_token_kb)
+                                          m.reuse_output_tokens, m.kv_bytes_per_token / 1024.0)
             m.reuse_kv_generated_gb = _trd["kv_generated_gb"]
             m.token_reuse_density = _trd["density"]
         except Exception:
@@ -9943,126 +10158,115 @@ def extract_metrics(data: dict) -> Metrics:
         except Exception:
             pass
 
-    # ── Per-tier read latency per token ───────────────────────────────────────
-    # KV read time = kv_bytes_per_token / tier_bandwidth
-    # Bandwidth constants (overridable via sglang_summary if reported)
-    l1_bw = float(sg_sum_raw.get("hw_hbm_bw_gbs",   m.kv_l1_bw_gbs))  # GB/s
-    l2_bw = float(sg_sum_raw.get("hw_dram_bw_gbs",  m.kv_l2_bw_gbs))
-    l3_bw = float(sg_sum_raw.get("hw_nvme_bw_gbs",  m.kv_l3_bw_gbs))
-    # Use measured DRAM BW if available from AMDuProf
-    if m.dram_total_bw_gbs > 0:
-        l2_bw = m.dram_total_bw_gbs
-    m.kv_l1_bw_gbs = l1_bw
-    m.kv_l2_bw_gbs = l2_bw
-    m.kv_l3_bw_gbs = l3_bw
+    # ── Per-tier read cost ────────────────────────────────────────────────────
+    # Computed at the end of this function, once the L3 / L3.5 backend has
+    # been finally resolved (see _resolve_kv_tier_cost).  The L3 residency is
+    # the KV store's own size on disk (du), not a cumulative backup counter.
+    _kvtc_l1_cap, _kvtc_l2_cap, _kvtc_l2_used = l1_cap, l2_cap, l2_used
+    _kvtc_l3_resident_gb = float(_du_used_gb or 0)
 
-    kv_bytes = m.kv_bytes_per_token if m.kv_bytes_per_token > 0 else 327680
-    kv_gb    = kv_bytes / 1e9
-
-    # Use 7 decimals so models with small per-token KV (e.g. gpt-oss-120b at
-    # 72 KB/tok yields ~36 ns at L1) don't round to 0.0000 ms. A zero here
-    # cascades into ZeroDivisionError in the HTML renderer (kv_l2/kv_l1 ratio).
-    m.kv_l1_read_lat_ms = round(kv_gb / l1_bw * 1000, 7) if l1_bw > 0 else 0.0
-    m.kv_l2_read_lat_ms = round(kv_gb / l2_bw * 1000, 7) if l2_bw > 0 else 0.0
-    m.kv_l3_read_lat_ms = round(kv_gb / l3_bw * 1000, 7) if l3_bw > 0 else 0.0
-
-    # ── Total KV read cost for a full context (all tokens × per-token cost) ───
-    ctx_tokens = max(m.kv_active_tokens,
-                     m.prefill_cache_tokens + m.prefill_compute_tokens, 1)
-    m.kv_l1_cost_per_req_ms = round(ctx_tokens * m.kv_l1_read_lat_ms, 1)
-    m.kv_l2_cost_per_req_ms = round(ctx_tokens * m.kv_l2_read_lat_ms, 1)
-    m.kv_l3_cost_per_req_ms = round(ctx_tokens * m.kv_l3_read_lat_ms, 1)
-
-    # ── TTFT estimates by tier (cache read dominates prefill TTFT) ────────────
-    # TTFT = attention_compute_time + KV_read_time_for_cached_tokens
-    # Attention compute is fixed; KV read tier changes the cached-token component
-    cached  = max(m.prefill_cache_tokens, 1)
-    compute = max(m.prefill_compute_tokens, 1)
-    # Measured TTFT = compute_ttft + l1_cache_read_time (baseline)
-    compute_ttft_ms = max(m.ttft_ms - cached * m.kv_l1_read_lat_ms, 0) if m.ttft_ms > 0 else 0
-    m.kv_ttft_l1_ms = round(compute_ttft_ms + cached * m.kv_l1_read_lat_ms, 1)
-    m.kv_ttft_l2_ms = round(compute_ttft_ms + cached * m.kv_l2_read_lat_ms, 1)
-    m.kv_ttft_l3_ms = round(compute_ttft_ms + cached * m.kv_l3_read_lat_ms, 1)
-
-    # ── Weighted average latency given actual tier distribution ───────────────
-    total_kv = max(l1_used + l2_used + l3_used, 1)
-    m.kv_weighted_lat_ms = round(
-        (l1_used * m.kv_l1_read_lat_ms +
-         l2_used * m.kv_l2_read_lat_ms +
-         l3_used * m.kv_l3_read_lat_ms) / total_kv, 4
-    )
-
-    # ── HBM bandwidth — derive from TPOT + model architecture ────────────────
-    # A100 40GB HBM2e peak BW = 2000 GB/s; nsys HBM metric not reliably sampled.
-    # During decode each token step reads all model weights once per GPU.
+    # ── HBM bandwidth ─────────────────────────────────────────────────────────
+    # Measured first: DCGM_FI_PROF_DRAM_ACTIVE (gpu_timeseries hbm_bw_pct) is
+    # the share of time each serving GPU's HBM interface was busy, reads and
+    # writes together; times the GPU model's HBM spec it is bandwidth.
     #
-    # IMPORTANT CAVEAT: this formula is only valid in steady-state decode
-    # (TPOT 20-200 ms typical). When TPOT >> 500 ms the per-output-token
-    # latency is dominated by prefill compute, not by repeated weight loads,
-    # so dividing weight bytes by TPOT gives a meaninglessly small BW number.
-    # See m.hbm_estimate_caveat for the run-specific warning string.
+    # The estimate this replaces took 85% of HBM *used* as the weights read on
+    # every decode step.  HBM used is mostly the reserved KV pool: a 0.5B model
+    # (about 1 GB of weights) on a 37 GB GPU "read" 31 GB per token, 646% of
+    # peak.  The estimate now reads the weights only, from the model's
+    # parameter count, and is used only when DCGM measured no activity.
     m.hbm_estimate_caveat = ""
-    if m.tpot_ms > 0:
-        n_gpus = max(m.gpu_count, 1)
-        # Default fallback weight estimate (used only if model name + measured
-        # HBM both unavailable). Includes recent open-weight model sizes.
-        model_param_est = 70e9
-        for tag in ["3b", "7b", "8b", "9b", "13b", "14b", "32b", "34b",
-                     "70b", "72b", "120b", "180b", "235b", "405b", "671b"]:
-            if tag in m.model.lower():
-                size_map = {
-                    "3b": 3e9, "7b": 7e9, "8b": 8e9, "9b": 9e9,
-                    "13b": 13e9, "14b": 14e9, "32b": 32e9, "34b": 34e9,
-                    "70b": 70e9, "72b": 72e9,
-                    "120b": 120e9, "180b": 180e9, "235b": 235e9,
-                    "405b": 405e9, "671b": 671e9,
-                }
-                model_param_est = size_map[tag]
-                break
-        formula_bytes_per_gpu = model_param_est * 2 / n_gpus  # assumes FP16 weights
-        if m.hbm_used_mb_mean > 0:
-            # Prefer measured HBM-used: it accounts for the actual weight size
-            # under whatever quantization (FP8/INT4/AWQ) was applied, plus the
-            # KV cache and runtime buffers. ~85% of HBM-used is roughly the
-            # weight-only portion on most serving stacks. This is the real
-            # per-step weight-read volume.
-            measured_bytes_per_gpu = m.hbm_used_mb_mean * 1024 * 1024 * 0.85
-            bytes_per_gpu = measured_bytes_per_gpu
+    _gcfg_bw = data.get("gpu_config") if isinstance(data.get("gpu_config"), dict) else {}
+    _gname_bw = str(_gcfg_bw.get("gpu_name") or m.setup_details.get("GPU") or "")
+    try:
+        _gmem_bw = float(_gcfg_bw.get("hbm_per_gpu_gb")
+                         or m.setup_details.get("GPU Memory per Device GB") or 0)
+    except (TypeError, ValueError):
+        _gmem_bw = 0.0
+    m.hbm_peak_bw_gbs, m.hbm_peak_label = _k_gpu_hbm_bw(_gname_bw, _gmem_bw)
+    _gts_bw = data.get("gpu_timeseries")
+    _act = {}
+    if isinstance(_gts_bw, pd.DataFrame) and not _gts_bw.empty and "hbm_bw_pct" in _gts_bw.columns:
+        _act = _k_hbm_bw_from_activity(_gts_bw.to_dict("records"),
+                                       m.hbm_serving_gpu_idx or None, m.hbm_peak_bw_gbs)
+    _peak_txt = (f"{m.hbm_peak_label} spec {m.hbm_peak_bw_gbs:g} GB/s" if m.hbm_peak_bw_gbs > 0
+                 else f"HBM spec of '{_gname_bw or 'unknown GPU'}' unknown")
+    if _act:
+        m.hbm_bw_source = "measured"
+        m.hbm_bw_util_pct = round(_act["util_pct"], 1)
+        # Reads and writes together: DRAM_ACTIVE does not separate them.
+        m.hbm_read_bw_gbs = round(_act["bw_gbs"], 1)
+        m.hbm_write_bw_gbs = 0.0
+        _which = (f"serving GPU(s) {m.hbm_serving_gpu_idx}" if m.hbm_serving_gpu_idx
+                  else "all GPUs")
+        m.hbm_bw_note = (f"Measured: DCGM_FI_PROF_DRAM_ACTIVE, mean over {_act['samples']} "
+                         f"samples of {_which}, × {_peak_txt}. Reads and writes together — "
+                         f"DRAM_ACTIVE does not separate them.")
+    elif m.tpot_ms > 0:
+        try:
+            _tp_bw = max(int(float(str(m.setup_tp_size).split()[0])), 1)
+            _tp_txt = f"TP={_tp_bw}"
+        except (TypeError, ValueError, IndexError):
+            _tp_bw, _tp_txt = 1, "TP unknown, taken as 1"
+        # m.model can be the placeholder "unknown"; take the first name that
+        # states a size.
+        _names = [str(x) for x in (m.setup_model, m.model,
+                                   m.setup_details.get("Model path", "")) if x]
+        _params = next((p for p in map(_k_model_params_from_name, _names) if p > 0), 0.0)
+        _dt = str(m.setup_dtype or "").lower() + " " + " ".join(_names).lower()
+        _wbytes = (0.5 if any(k in _dt for k in ("int4", "awq", "gptq", "fp4", "nf4"))
+                   else 1.0 if any(k in _dt for k in ("fp8", "int8")) else 2.0)
+        if _params <= 0:
+            m.hbm_bw_note = ("Not measured: no DCGM_FI_PROF_DRAM_ACTIVE samples, and the "
+                             "model name states no parameter count to estimate from.")
         else:
-            bytes_per_gpu = formula_bytes_per_gpu
-        tpot_s = m.tpot_ms / 1000.0
-        m.hbm_read_bw_gbs   = round(bytes_per_gpu / tpot_s / 1e9, 1)
-        m.hbm_write_bw_gbs  = round(m.hbm_read_bw_gbs * 0.12, 1)
-        m.hbm_bw_util_pct   = round(m.hbm_read_bw_gbs / m.hbm_peak_bw_gbs * 100, 1) \
-                              if m.hbm_peak_bw_gbs > 0 else 0.0
-        CL = 64
-        m.hbm_read_txn_M_s  = round(m.hbm_read_bw_gbs  * 1e9 / CL / 1e6, 1)
-        m.hbm_write_txn_M_s = round(m.hbm_write_bw_gbs * 1e9 / CL / 1e6, 1)
-        # Validity check: derived BW assumes steady-state decode. If TPOT is
-        # large (≥ 500 ms — implies prefill-dominated workload or long
-        # context), the formula understates HBM BW because the per-token
-        # latency includes far more than one weight load.
-        if m.tpot_ms >= 500:
-            m.hbm_estimate_caveat = (
-                f"⚠ TPOT = {m.tpot_ms:.0f} ms — too high for the decode-formula "
-                f"assumption. The derived HBM BW ({m.hbm_read_bw_gbs:.1f} GB/s) "
-                f"reflects only one weight pass per TPOT step; on prefill-heavy "
-                f"or long-context workloads the GPU actually does many more HBM "
-                f"transactions per output token (KV cache reads, attention scores, "
-                f"matrix-matrix multiplies). Enable DCGM_FI_PROF_DRAM_ACTIVE for "
-                f"silicon-measured HBM BW."
-            )
-        elif m.hbm_read_bw_gbs < 5 and m.gpu_util_pct_mean > 50:
-            # Low derived BW alongside high GPU util is another tell-tale.
-            m.hbm_estimate_caveat = (
-                f"⚠ GPU util {m.gpu_util_pct_mean:.0f}% but derived HBM BW only "
-                f"{m.hbm_read_bw_gbs:.1f} GB/s — the formula is likely "
-                f"under-estimating. Enable DCGM_FI_PROF_DRAM_ACTIVE for direct "
-                f"hardware HBM BW measurement."
-            )
+            _weights = _params * _wbytes / _tp_bw
+            _est = _weights / (m.tpot_ms / 1000.0) / 1e9
+            if m.hbm_peak_bw_gbs > 0 and _est > m.hbm_peak_bw_gbs:
+                m.hbm_bw_note = (f"Not measured: no DCGM_FI_PROF_DRAM_ACTIVE samples; the "
+                                 f"weights-per-decode-step estimate ({_est:,.0f} GB/s) exceeds "
+                                 f"the {_peak_txt}, so it is not shown.")
+            else:
+                m.hbm_bw_source = "estimate"
+                m.hbm_read_bw_gbs = round(_est, 1)
+                m.hbm_write_bw_gbs = round(_est * 0.12, 1)
+                m.hbm_bw_util_pct = (round(_est / m.hbm_peak_bw_gbs * 100, 1)
+                                     if m.hbm_peak_bw_gbs > 0 else 0.0)
+                m.hbm_bw_note = (f"Estimate (no DCGM_FI_PROF_DRAM_ACTIVE samples): weights per "
+                                 f"GPU ÷ TPOT = {_params / 1e9:g}B params × {_wbytes:g} B ÷ "
+                                 f"{_tp_txt} = {_weights / 1e9:.2f} GB ÷ {m.tpot_ms / 1000:.4f} s; "
+                                 f"write = 12% of read (heuristic); {_peak_txt}.")
+                # The estimate assumes one weight pass per output token.
+                if m.tpot_ms >= 500:
+                    m.hbm_estimate_caveat = (
+                        f"⚠ TPOT = {m.tpot_ms:.0f} ms — too high for the decode-formula "
+                        f"assumption. The derived HBM BW ({m.hbm_read_bw_gbs:.1f} GB/s) "
+                        f"reflects only one weight pass per TPOT step; on prefill-heavy "
+                        f"or long-context workloads the GPU does many more HBM "
+                        f"transactions per output token. Enable DCGM_FI_PROF_DRAM_ACTIVE "
+                        f"for measured HBM BW.")
+                elif m.hbm_read_bw_gbs < 5 and m.gpu_util_mean > 50:
+                    m.hbm_estimate_caveat = (
+                        f"⚠ GPU util {m.gpu_util_mean:.0f}% but derived HBM BW only "
+                        f"{m.hbm_read_bw_gbs:.1f} GB/s — the formula is likely "
+                        f"under-estimating. Enable DCGM_FI_PROF_DRAM_ACTIVE for measured "
+                        f"HBM BW.")
+    CL = 64
+    m.hbm_read_txn_M_s  = round(m.hbm_read_bw_gbs  * 1e9 / CL / 1e6, 1)
+    m.hbm_write_txn_M_s = round(m.hbm_write_bw_gbs * 1e9 / CL / 1e6, 1)
 
-    # Build a synthetic per-token HBM BW timeseries aligned with GPU util timeline
-    if not m.gpu_ts.empty:
+    # HBM BW over time: the measured series itself; an estimate is spread over
+    # the GPU-util timeline and stays labelled as an estimate.
+    if _act and m.hbm_peak_bw_gbs > 0:
+        m.hbm_bw_ts = pd.DataFrame([{
+            "time_sec": t,
+            "hbm_read_bw_gbs": round(p / 100.0 * m.hbm_peak_bw_gbs, 2),
+            "hbm_write_bw_gbs": 0.0,
+            "hbm_total_bw_gbs": round(p / 100.0 * m.hbm_peak_bw_gbs, 2),
+            "hbm_read_txn_M_s": round(p / 100.0 * m.hbm_peak_bw_gbs * 1e9 / CL / 1e6, 1),
+            "hbm_write_txn_M_s": 0.0,
+        } for t, p in _act["series"]])
+    elif m.hbm_bw_source == "estimate" and not m.gpu_ts.empty:
         if "gpu_idx" in m.gpu_ts.columns:
             gpu_agg = m.gpu_ts.groupby("time_sec").agg(
                 util=("gpu_util", "mean")).reset_index()
@@ -10328,26 +10532,45 @@ def extract_metrics(data: dict) -> Metrics:
             eng = [c for c in candidates if 'engine_type' in c]
             return eng[0] if eng else (candidates[0] if candidates else None)
 
+        _sess_rows = df.to_dict("records")
+
         def _per_req_stats(sum_col, cnt_col):
-            sc, cc = _find(sum_col), _find(cnt_col)
-            if not sc or not cc:
+            """Per-INTERVAL means (Δsum ÷ Δcount per sample) and their spread.
+
+            These are averages over whole sampling intervals, not per-request
+            values, so their quantiles are not request percentiles; callers
+            use them only where no histogram / benchmark percentile exists.
+
+            Sum and count are each read whole by the shared counter kernel --
+            every label set (SGLang splits these counters by is_streaming),
+            ranks combined -- and aligned on time.  Taking the first matching
+            column paired one label set's sum with another's count, and with a
+            server restart in the window that read 28,547,856 input tokens
+            per request.  A step where either counter falls (a reset) is
+            dropped rather than clipped to zero.
+            """
+            rs = _k_window_counter_series(_sess_rows, [sum_col])
+            rc = _k_window_counter_series(_sess_rows, [cnt_col])
+            if not rs or not rc:
                 return None, []
-            d_sum = df[sc].diff().clip(0)
-            d_cnt = df[cc].diff().clip(0)
-            vals = (d_sum / d_cnt.replace(0, np.nan))[d_cnt > 0].dropna()
+            j = pd.concat([pd.Series(rs[1], index=rs[0]), pd.Series(rc[1], index=rc[0])],
+                          axis=1, join="inner").sort_index()
+            if len(j) < 2:
+                return None, []
+            d_sum = j.iloc[:, 0].diff()
+            d_cnt = j.iloc[:, 1].diff()
+            _ok = (d_cnt > 0) & (d_sum >= 0)
+            vals = (d_sum[_ok] / d_cnt[_ok]).dropna()
             if len(vals) == 0:
-                abs_cnt = df[cc].iloc[-1] - df[cc].iloc[0]
-                abs_sum = df[sc].iloc[-1] - df[sc].iloc[0]
-                if abs_cnt > 0:
-                    vals = pd.Series([abs_sum / abs_cnt])
-                else:
-                    return None, []
+                return None, []
             stats = {k: round(float(getattr(vals, m)() if hasattr(vals, m) else vals.quantile(float(m.replace('p',''))/100)), 3)
                      for k, m in [("mean","mean"),("min","min"),("max","max"),
                                   ("p50","quantile"),("p90","quantile"),("p99","quantile")]}
             stats["p50"] = round(float(vals.quantile(0.50)), 3)
             stats["p90"] = round(float(vals.quantile(0.90)), 3)
             stats["p99"] = round(float(vals.quantile(0.99)), 3)
+            # Per-request mean: ΣΔsum ÷ ΣΔcount, not a mean of interval means.
+            stats["mean"] = round(float(d_sum[_ok].sum() / d_cnt[_ok].sum()), 3)
             return stats, list(vals.round(3))
 
         run_col = _find("num_running_reqs")
@@ -10356,38 +10579,56 @@ def extract_metrics(data: dict) -> Metrics:
             m.sess_max_concurrent  = safe_int(df[run_col].max())
             m.sess_mean_concurrent = round(safe_float(df[run_col].mean()), 2)
 
-        req_col = _find("num_requests_total")
-        if req_col:
-            last_val  = safe_float(df[req_col].dropna().iloc[-1]) if len(df[req_col].dropna()) else 0
-            first_val = safe_float(df[req_col].dropna().iloc[0])  if len(df[req_col].dropna()) else 0
-            delta     = max(last_val - first_val, last_val)
-            m.sess_total_requests = safe_int(delta)
+        # Every label set, reset-safe (shared kernel).  SGLang splits this
+        # counter by is_streaming; the first column was the flat
+        # is_streaming=false series, so a 3,091-request window counted 1
+        # request, and the token means built on that count read 38,063,808
+        # input tokens per request.
+        _req_delta = _k_window_counter_delta(_sess_rows, ["num_requests_total"])
+        if _req_delta is not None:
+            m.sess_total_requests = safe_int(_req_delta)
             dur  = safe_float(df["time_sec"].iloc[-1] - df["time_sec"].iloc[0])
-            reqs = safe_int(last_val - first_val)
+            reqs = safe_int(_req_delta)
             if dur > 0 and reqs > 0:
                 m.sess_arrival_rate_rps = round(reqs / dur, 4)
                 m.sess_inter_arrival_s  = round(dur / reqs, 2)
+
+        # Percentiles already resolved from a latency / token histogram
+        # (server_*_p*, prompt/output_tokens_p*) or from a benchmark's
+        # per-request summary are per-REQUEST.  The per-interval stats below
+        # are averages of whole sampling intervals; their quantiles once
+        # replaced the histogram's and printed E2E p90 / p99 as 0.48 / 0.55 s
+        # beside Grafana's 0.7 / 0.95 s.  They fill in only where no
+        # per-request percentile exists.
+        _have_pct = {"e2e": m.sess_e2e_p50_s > 0, "input": m.sess_input_tok_p50 > 0,
+                     "output": m.sess_output_tok_p50 > 0}
 
         e2e_s, e2e_ts = _per_req_stats("e2e_request_latency_seconds_sum",
                                         "e2e_request_latency_seconds_count")
         if e2e_s:
             m.sess_e2e_mean_s = e2e_s["mean"];  m.sess_e2e_min_s = e2e_s["min"]
-            m.sess_e2e_max_s  = e2e_s["max"];   m.sess_e2e_p50_s = e2e_s["p50"]
-            m.sess_e2e_p90_s  = e2e_s["p90"];   m.sess_e2e_p99_s = e2e_s["p99"]
+            m.sess_e2e_max_s  = e2e_s["max"]
+            if not _have_pct["e2e"]:
+                m.sess_e2e_p50_s = e2e_s["p50"]
+                m.sess_e2e_p90_s = e2e_s["p90"]; m.sess_e2e_p99_s = e2e_s["p99"]
             m.sess_e2e_ts = [round(v * 1000, 0) for v in e2e_ts]
 
         inp_s, inp_ts = _per_req_stats("prompt_tokens_total", "num_requests_total")
         if inp_s:
             m.sess_input_tok_mean = inp_s["mean"]; m.sess_input_tok_min = inp_s["min"]
-            m.sess_input_tok_max  = inp_s["max"];  m.sess_input_tok_p50 = inp_s["p50"]
-            m.sess_input_tok_p90  = inp_s["p90"];  m.sess_input_tok_p99 = inp_s["p99"]
+            m.sess_input_tok_max  = inp_s["max"]
+            if not _have_pct["input"]:
+                m.sess_input_tok_p50 = inp_s["p50"]
+                m.sess_input_tok_p90 = inp_s["p90"]; m.sess_input_tok_p99 = inp_s["p99"]
             m.sess_input_tok_ts   = [round(v, 0) for v in inp_ts]
 
         out_s, out_ts = _per_req_stats("generation_tokens_total", "num_requests_total")
         if out_s:
             m.sess_output_tok_mean = out_s["mean"]; m.sess_output_tok_min = out_s["min"]
-            m.sess_output_tok_max  = out_s["max"];  m.sess_output_tok_p50 = out_s["p50"]
-            m.sess_output_tok_p90  = out_s["p90"];  m.sess_output_tok_p99 = out_s["p99"]
+            m.sess_output_tok_max  = out_s["max"]
+            if not _have_pct["output"]:
+                m.sess_output_tok_p50 = out_s["p50"]
+                m.sess_output_tok_p90 = out_s["p90"]; m.sess_output_tok_p99 = out_s["p99"]
             m.sess_output_tok_ts   = [round(v, 0) for v in out_ts]
 
         q_s, _ = _per_req_stats("queue_time_seconds_sum", "queue_time_seconds_count")
@@ -10426,23 +10667,34 @@ def extract_metrics(data: dict) -> Metrics:
             cols = _matching_cols(*needles)
             if not cols:
                 return 0.0
+            # Reset-safe, by the shared kernel: the sum of each column's
+            # positive steps.  last - first dropped a column whose counter
+            # restarted inside the window, losing everything it had counted.
             total = 0.0
             for col in cols:
                 vals = pd.to_numeric(df[col], errors="coerce").dropna()
                 if len(vals) < 2:
                     continue
-                # Handle ordinary counters and already-windowed/rate-like series.
-                first = float(vals.iloc[0]); last = float(vals.iloc[-1])
-                d = last - first
-                if d >= 0:
-                    total += d
-                elif last > 0 and first == 0:
-                    total += last
+                total += float(_k_counter_total([vals.tolist()])["total"])
             return max(total, 0.0)
 
         def _fill_synth(attr_prefix, mean_val, count, scale=1.0):
             if mean_val <= 0 or count <= 0:
                 return
+            # A per-request percentile already resolved (histogram or
+            # benchmark) survives this mean-only fill.
+            _pfx = {"e2e": "sess_e2e_", "input": "sess_input_tok_",
+                    "output": "sess_output_tok_"}.get(attr_prefix, "")
+            _keep = {f"{_pfx}{q}": getattr(m, f"{_pfx}{q}", 0)
+                     for q in ("p50_s", "p90_s", "p99_s", "p50", "p90", "p99")
+                     if _pfx and hasattr(m, f"{_pfx}{q}") and (getattr(m, f"{_pfx}{q}", 0) or 0) > 0}
+            try:
+                _fill_synth_body(attr_prefix, mean_val, count, scale)
+            finally:
+                for _a, _v in _keep.items():
+                    setattr(m, _a, _v)
+
+        def _fill_synth_body(attr_prefix, mean_val, count, scale=1.0):
             n = int(max(1, min(count, 256)))
             vals = [float(mean_val) * scale] * n
             if attr_prefix == "e2e":
@@ -10600,12 +10852,17 @@ def extract_metrics(data: dict) -> Metrics:
     if _out_tok_total <= 0 and m.gen_tp_mean > 0 and m.run_duration_s > 0:
         _out_tok_total = float(m.gen_tp_mean * m.run_duration_s)
 
+    # Percentiles from the token histogram are measured per request; a mean
+    # reconstructed from totals is never a reason to discard them.
+    _tok_hist_in = safe_float(sg.get("prompt_tokens_p50", 0)) > 0
+    _tok_hist_out = safe_float(sg.get("output_tokens_p50", 0)) > 0
     if _prompt_tok_total > 0 and m.sess_total_requests > 0:
         _prompt_mean_from_total = _prompt_tok_total / max(m.sess_total_requests, 1)
         if m.sess_input_tok_mean <= 0 or _prompt_mean_from_total > (m.sess_input_tok_mean * 2.0):
             m.sess_input_tok_mean = _prompt_mean_from_total
             # Reset percentiles/trace if they were based on an implausible old mean.
-            if m.sess_input_tok_p50 <= 0 or m.sess_input_tok_p50 < _prompt_mean_from_total * 0.25:
+            if not _tok_hist_in and (m.sess_input_tok_p50 <= 0
+                                     or m.sess_input_tok_p50 < _prompt_mean_from_total * 0.25):
                 m.sess_input_tok_p50 = 0
                 m.sess_input_tok_p90 = 0
                 m.sess_input_tok_p99 = 0
@@ -10616,7 +10873,8 @@ def extract_metrics(data: dict) -> Metrics:
         _out_mean_from_total = _out_tok_total / max(m.sess_total_requests, 1)
         if m.sess_output_tok_mean <= 0 or _out_mean_from_total > (m.sess_output_tok_mean * 2.0):
             m.sess_output_tok_mean = _out_mean_from_total
-            if m.sess_output_tok_p50 <= 0 or m.sess_output_tok_p50 < _out_mean_from_total * 0.25:
+            if not _tok_hist_out and (m.sess_output_tok_p50 <= 0
+                                      or m.sess_output_tok_p50 < _out_mean_from_total * 0.25):
                 m.sess_output_tok_p50 = 0
                 m.sess_output_tok_p90 = 0
                 m.sess_output_tok_p99 = 0
@@ -12730,6 +12988,13 @@ def extract_metrics(data: dict) -> Metrics:
             except Exception:
                 pass
 
+    try:
+        _resolve_kv_tier_cost(m, data, sg_ts_df=sg_ts_df, l1_cap=_kvtc_l1_cap,
+                              l2_cap=_kvtc_l2_cap, l2_used=_kvtc_l2_used,
+                              l3_resident_gb=_kvtc_l3_resident_gb)
+    except Exception as _e_kvtc:
+        m.kv_tier_cost = {"error": str(_e_kvtc)}
+
     return m
 
 # ── Bottleneck scoring ────────────────────────────────────────────────────────
@@ -14681,20 +14946,28 @@ def chart_hbm_bandwidth(m: Metrics) -> str:
     ax = axes[0, 0]
     ax.fill_between(t, rd_bw, alpha=0.25, color="#22d3ee")
     ax.fill_between(t, wr_bw, alpha=0.25, color="#f97316")
-    ax.plot(t, rd_bw, color="#22d3ee", lw=1.8, label="HBM Read")
-    ax.plot(t, wr_bw, color="#f97316", lw=1.5, label="HBM Write", ls="--")
-    ax.axhline(m.hbm_peak_bw_gbs, color="#ef4444", lw=0.8, ls=":", alpha=0.5,
-               label=f"Peak {m.hbm_peak_bw_gbs:.0f} GB/s")
+    _meas = getattr(m, "hbm_bw_source", "") == "measured"
+    ax.plot(t, rd_bw, color="#22d3ee", lw=1.8,
+            label="HBM read + write (DCGM DRAM_ACTIVE)" if _meas else "HBM Read (est.)")
+    if not _meas:
+        ax.plot(t, wr_bw, color="#f97316", lw=1.5, label="HBM Write (est.)", ls="--")
+    if m.hbm_peak_bw_gbs > 0:
+        ax.axhline(m.hbm_peak_bw_gbs, color="#ef4444", lw=0.8, ls=":", alpha=0.5,
+                   label=f"Peak {m.hbm_peak_bw_gbs:.0f} GB/s ({m.hbm_peak_label})")
     ax.set_ylabel("GB/s", fontsize=9)
-    ax.set_title("HBM R/W Bandwidth Timeline", fontsize=10, fontweight="bold")
+    ax.set_title("HBM Bandwidth Timeline" + (" — measured" if _meas else " — estimate"),
+                 fontsize=10, fontweight="bold")
     if ax.get_legend_handles_labels()[0]: ax.legend(fontsize=8)
 
-    # 2. Read vs Write stacked area
+    # 2. Read vs Write stacked area (an estimate only; DCGM does not split them)
     ax2 = axes[0, 1]
-    ax2.fill_between(t, rd_bw, alpha=0.5, color="#22d3ee", label="Read")
-    ax2.fill_between(t, rd_bw, rd_bw + wr_bw, alpha=0.5, color="#f97316", label="Write")
+    ax2.fill_between(t, rd_bw, alpha=0.5, color="#22d3ee",
+                     label="Read + write" if _meas else "Read")
+    if not _meas:
+        ax2.fill_between(t, rd_bw, rd_bw + wr_bw, alpha=0.5, color="#f97316", label="Write")
     ax2.set_ylabel("GB/s (stacked)", fontsize=9)
-    ax2.set_title("HBM Stacked Read + Write BW", fontsize=10, fontweight="bold")
+    ax2.set_title("HBM BW (reads + writes, not separable)" if _meas
+                  else "HBM Stacked Read + Write BW (est.)", fontsize=10, fontweight="bold")
     if ax2.get_legend_handles_labels()[0]: ax2.legend(fontsize=8)
 
     # 3. Transaction rate timeline
@@ -14709,9 +14982,14 @@ def chart_hbm_bandwidth(m: Metrics) -> str:
 
     # 4. BW efficiency gauge (bar)
     ax4 = axes[1, 1]
-    cats   = ["Read BW\n(est.)", "Write BW\n(est.)", "Peak BW\nTheoretical"]
-    values = [m.hbm_read_bw_gbs, m.hbm_write_bw_gbs, m.hbm_peak_bw_gbs]
-    bar_c  = ["#22d3ee", "#f97316", "#ef444455"]
+    if _meas:
+        cats   = ["BW (DCGM)\nread + write", "Peak BW\nspec"]
+        values = [m.hbm_read_bw_gbs, m.hbm_peak_bw_gbs]
+        bar_c  = ["#22d3ee", "#ef444455"]
+    else:
+        cats   = ["Read BW\n(est.)", "Write BW\n(est.)", "Peak BW\nspec"]
+        values = [m.hbm_read_bw_gbs, m.hbm_write_bw_gbs, m.hbm_peak_bw_gbs]
+        bar_c  = ["#22d3ee", "#f97316", "#ef444455"]
     bars   = ax4.bar(cats, values, color=bar_c, alpha=0.85, width=0.5)
     for bar, val in zip(bars, values):
         ax4.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 5,
@@ -15453,6 +15731,153 @@ def chart_kv_analysis(m: "Metrics") -> str:
 
 
 
+def _kvtc_fmt_tok(ms: float) -> str:
+    """Per-token cost: µs below 1 ms, ms above."""
+    return f"{ms * 1000:.3f} µs" if ms < 1.0 else f"{ms:.3f} ms"
+
+
+def _kvtc_fmt_req(ms: float) -> str:
+    """Per-request time: ms below 10 s, s above (no thousands separator)."""
+    return f"{ms:.2f} ms" if ms < 10_000 else f"{ms / 1000:.1f} s"
+
+
+def kv_tier_cost_section_html(m: "Metrics", chart_html: str = "") -> str:
+    """The "KV$ Per Cache Tier" card body, rendered only from m.kv_tier_cost.
+
+    The narrative, the tiles and the formula box all print the same values,
+    and the formula box ends with a self-check that the actual tier mix
+    reproduces the observed TTFT.
+    """
+    e = html.escape
+    r = getattr(m, "kv_tier_cost", {}) or {}
+    tiers = r.get("tiers") or []
+    if not tiers:
+        why = e(str(r.get("error") or "no KV bytes/token or tier data in this run"))
+        return f'<div style="font-size:11px;color:#64748b">Tier cost not computed — {why}.</div>'
+    kvb = r["kv_bytes_per_token"]
+    tp = r["tp"]
+    mean = r["mean_cached_per_request"]
+    costed = [t for t in tiers if t["per_token_ms"] > 0]
+    omitted = [t for t in tiers if t["per_token_ms"] <= 0]
+    l1 = next((t for t in costed if t["key"] == "L1"), None)
+    obs = r["observed_ttft_ms"]
+
+    def _rel(t):
+        return (f" ({t['per_token_ms'] / l1['per_token_ms']:,.0f}× L1)"
+                if l1 is not None and t is not l1 and l1["per_token_ms"] > 0 else "")
+
+    def _bw(t):
+        lk = f" × {t['links']:g} links (TP)" if t["links"] > 1 else " (one link)"
+        return f"{t['bw_gbs']:g} GB/s{lk}"
+
+    # ---- narrative, generated from the computed values -------------------
+    parts = [f"{e(t['name'])} {_kvtc_fmt_tok(t['per_token_ms'])}{_rel(t)}" for t in costed]
+    narr = (f"Reading one token's KV ({_k_kb_from_bytes(kvb):.0f} KB) back to the GPU costs "
+            + ", ".join(parts) + ".")
+    if r["requests"] > 0:
+        narr += (f" In this window each request reused on average <b>{mean:,.0f}</b> cached prompt "
+                 f"tokens ({r['cached_tokens']:,.0f} cached tokens over {r['requests']:,.0f} requests).")
+        if obs > 0 and costed:
+            narr += (f" With the measured tier mix that cache read is "
+                     f"<b>{_kvtc_fmt_req(r['actual_cache_ms'])}</b> of the observed "
+                     f"{_kvtc_fmt_req(obs)} mean TTFT; the cards below show the TTFT if every "
+                     f"cached token had come from one tier.")
+    else:
+        narr += " No requests were counted in the window, so no per-request cost is shown."
+    for t in omitted:
+        narr += f" <b>{e(t['name'])}</b> is omitted: {e(t['reason'])}."
+    if r.get("tp_note"):
+        narr += f" {e(r['tp_note'])}."
+
+    # ---- tiles -----------------------------------------------------------
+    def _tile(key, label, value, note, bg="#f8fafc", bd="#e2e8f0", fg="#334155"):
+        return (f'<div class="kvtc-tile" data-tier="{e(key)}" style="background:{bg};border:1px solid {bd};'
+                f'border-radius:8px;padding:12px"><div style="font-size:10px;color:{fg};font-weight:700;'
+                f'text-transform:uppercase;margin-bottom:3px">{label}</div>'
+                f'<div style="font-size:20px;font-weight:800;color:{fg};font-family:monospace">{value}</div>'
+                f'<div style="font-size:10px;color:#475569">{note}</div></div>')
+    _STY = {"L1": ("#eef2ff", "#c7d2fe", "#4338ca"), "L2": ("#f0fdf4", "#bbf7d0", "#047857"),
+            "L3": ("#fff7ed", "#fed7aa", "#9a3412"), "L3.5": ("#f0f9ff", "#bae6fd", "#0369a1")}
+    tiles = []
+    for t in tiers:
+        sty = _STY.get(t["key"], ("#f8fafc", "#e2e8f0", "#334155"))
+        if t["per_token_ms"] > 0:
+            cap = (f" of {t['capacity_tokens']:,.0f} cap" if t.get("capacity_tokens") else "")
+            note = (f"{e(t['path'])} · {_bw(t)} = {t['eff_bw_gbs']:g} GB/s · {e(t['bw_label'])}<br>"
+                    f"resident {t['resident_tokens']:,.0f} tokens{cap} ({t['share'] * 100:.1f}% of mix)<br>"
+                    f"per request: {_kvtc_fmt_req(t['per_request_ms'])}")
+            tiles.append(_tile(t["key"], f"{e(t['name'])} read cost",
+                               f"{_kvtc_fmt_tok(t['per_token_ms'])}<span style=\"font-size:11px\"> /token</span>",
+                               note, *sty))
+        else:
+            tiles.append(_tile(t["key"], f"{e(t['name'])} read cost", "omitted",
+                               f"{e(t['path'])}<br>{e(t['reason'])}", *sty))
+    tiles.append(_tile("mean", "Mean cached tokens / request", f"{mean:,.0f}",
+                       f"{r['cached_tokens']:,.0f} cached / {r['requests']:,.0f} requests"))
+    tiles.append(_tile("weighted", "Actual-mix read cost",
+                       f"{_kvtc_fmt_tok(r['weighted_per_token_ms'])}<span style=\"font-size:11px\"> /token</span>",
+                       "weighted by resident tokens per tier"))
+    if obs > 0 and r["requests"] > 0:
+        for t in costed:
+            tiles.append(_tile(f"ttft-{t['key']}", f"TTFT if all from {e(t['key'])}",
+                               _kvtc_fmt_req(t["ttft_ms"]),
+                               f"non-cache {_kvtc_fmt_req(r['non_cache_ms'])} + "
+                               f"{_kvtc_fmt_req(t['per_request_ms'])} {e(t['key'])} read",
+                               "#fefce8", "#fde68a", "#854d0e"))
+        tiles.append(_tile("observed", "Observed TTFT (mean)", _kvtc_fmt_req(obs),
+                           "Δ time_to_first_token sum / count, this window",
+                           "#f0fdf4", "#bbf7d0", "#047857"))
+
+    # ---- formula box, from the same values -------------------------------
+    w = max((len(t["name"]) for t in tiers), default=6)
+    lines = ["Per-token read cost = KV bytes per token / (path bandwidth × parallel links)"]
+    for t in tiers:
+        if t["per_token_ms"] > 0:
+            lines.append(f"  {t['name']:<{w}} : {kvb:,.0f} B / ({t['bw_gbs']:g} GB/s × {t['links']:g} × 10⁹)"
+                         f"  =  {_kvtc_fmt_tok(t['per_token_ms'])}/token   [{t['bw_label']}; {t['path']}]")
+        else:
+            lines.append(f"  {t['name']:<{w}} : omitted — {t['reason']}")
+    lines += ["", "Mean cached tokens per request = Δ prefill_cache tokens / Δ TTFT count",
+              f"  = {r['cached_tokens']:,.0f} / {r['requests']:,.0f}  =  {mean:,.0f}", "",
+              "Cache read per request = mean cached tokens × per-token cost"]
+    for t in costed:
+        lines.append(f"  From {t['name']:<{w}} : {mean:,.0f} × {_kvtc_fmt_tok(t['per_token_ms'])}"
+                     f"  =  {_kvtc_fmt_req(t['per_request_ms'])}")
+    if costed:
+        num = " + ".join(f"{t['resident_tokens']:,.0f} × {_kvtc_fmt_tok(t['per_token_ms'])}" for t in costed)
+        den = sum(t["resident_tokens"] for t in costed)
+        lines += ["", "Actual-mix cost = Σ resident_i × cost_i / Σ resident_i   (resident tokens, capped at capacity)",
+                  f"  = ({num}) / {den:,.0f}  =  {_kvtc_fmt_tok(r['weighted_per_token_ms'])}/token"]
+    check = ""
+    if obs > 0 and r["requests"] > 0 and costed:
+        recon = r["non_cache_ms"] + r["actual_cache_ms"]
+        ok = abs(recon - obs) <= max(0.01, 1e-6 * obs)
+        lines += ["", "Non-cache TTFT = observed TTFT − mean cached × actual-mix cost",
+                  f"  = {_kvtc_fmt_req(obs)} − {mean:,.0f} × {_kvtc_fmt_tok(r['weighted_per_token_ms'])}"
+                  f"  =  {_kvtc_fmt_req(r['non_cache_ms'])}",
+                  "TTFT if all from X = non-cache TTFT + cache read per request from X", "",
+                  f"Self-check: non-cache {_kvtc_fmt_req(r['non_cache_ms'])} + actual-mix read "
+                  f"{_kvtc_fmt_req(r['actual_cache_ms'])} = {_kvtc_fmt_req(recon)} "
+                  + ("= observed TTFT ✓" if ok else f"≠ observed {_kvtc_fmt_req(obs)} ✗"
+                     " (cache read alone exceeds the observed TTFT)")]
+        check = "ok" if ok else "mismatch"
+    code = e("\n".join(lines))
+    return f"""
+  <div class="kvtc-narrative" style="font-size:11px;color:#334155;line-height:1.6;margin-bottom:14px">{narr}</div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:14px">
+    {''.join(tiles)}
+  </div>
+  {chart_html}
+  <details class="fml" style="margin-top:12px">
+    <summary>&#128208; Formula &amp; Derivation — Tier Read Cost</summary>
+    <div class="fml-body">
+      <div class="fml-src">&#128202; Capabilities: GPU HBM spec (gpu_config) · PCIe link spec (gpu_config) · L3 / L3.5 link from the setup file. Counts: SGLang window deltas.</div>
+      <code class="kvtc-formula" data-selfcheck="{check}">{code}</code>
+      <div class="fml-note">Each TP rank holds 1/TP of a token's KV and reads it over its own HBM and its own PCIe link, so those paths scale with TP; an L3 / L3.5 link is shared. Bandwidths are path capabilities, not utilisation readings. A tier whose capability is unknown is omitted rather than guessed.</div>
+    </div>
+  </details>"""
+
+
 def chart_kv_tiers(m: "Metrics") -> str:
     """KV$ per tier: distribution, per-token latency, and size-based fill/capacity.
 
@@ -15464,52 +15889,56 @@ def chart_kv_tiers(m: "Metrics") -> str:
     fig.suptitle("KV Cache — Runtime Tier Cost Analysis", fontsize=12,
                  fontweight="bold", color="#0f172a", y=1.02)
 
-    TIER_COLS  = ["L1 HBM\n(on-GPU)", "L2 DRAM\n(hicache)", "L3\n(local storage)"]
-    TIER_COLORS= ["#6366f1", "#22c55e", "#f97316"]
+    kvtc = getattr(m, "kv_tier_cost", {}) or {}
+    tiers = kvtc.get("tiers") or []
+    _COL = {"L1": "#6366f1", "L2": "#22c55e", "L3": "#f97316", "L3.5": "#0ea5e9"}
 
-    # 1. Token movement/residency distribution when counters are available
+    # 1. Resident tokens per tier: the weights of the actual-mix cost.
     ax = axes[0]; ax.set_facecolor("#f8fafc")
-    vals = [max(float(getattr(m, "kv_l1_hbm_tokens", 0) or 0), 0),
-            max(float(getattr(m, "kv_l2_dram_tokens", 0) or 0), 0),
-            max(float(getattr(m, "kv_l3_nvme_tokens", 0) or 0), 0)]
-    total = max(sum(vals), 1.0)
+    costed = [t for t in tiers if t.get("per_token_ms", 0) > 0]
+    total = sum(t["resident_tokens"] for t in costed)
     left = 0.0
-    for val, color, label in zip(vals, TIER_COLORS, TIER_COLS):
+    for t in costed:
+        val = t["resident_tokens"]
         if val > 0:
-            ax.barh(["Observed tokens"], [val], left=left, color=color, alpha=0.85,
-                    height=0.42, label=f"{label}: {val/1000:.0f}K")
+            ax.barh(["Resident tokens"], [val], left=left, color=_COL.get(t["key"], "#94a3b8"),
+                    alpha=0.85, height=0.42, label=f"{t['name']}: {val/1000:,.0f}K")
             pct = val / total * 100.0
             if pct > 5:
                 ax.text(left + val/2, 0, f"{pct:.0f}%", ha="center", va="center",
                         fontsize=9, color="#ffffff", fontweight="bold")
         left += val
-    if sum(vals) <= 0:
-        ax.text(0.5, 0.5, "Tier-token counters unavailable\nSee capacity panel for size-based fill",
+    if total <= 0:
+        ax.text(0.5, 0.5, "No resident-token measurement\nfor the costed tiers",
                 ha="center", va="center", transform=ax.transAxes, fontsize=9, color="#64748b")
-    ax.set_xlabel("Observed KV tokens (when exported)", fontsize=9, color="#475569")
-    ax.set_title("Runtime Token Distribution\nnot used as capacity %", fontsize=10, fontweight="bold")
+    ax.set_xlabel("Resident KV tokens (capped at tier capacity)", fontsize=9, color="#475569")
+    ax.set_title("Tier Mix — weights of the actual-mix cost", fontsize=10, fontweight="bold")
     if ax.get_legend_handles_labels()[0]: ax.legend(fontsize=7, loc="lower right")
     ax.tick_params(labelsize=8); ax.grid(True, axis="x", alpha=0.3, color="#e2e8f0")
     for sp in ax.spines.values(): sp.set_edgecolor("#94a3b8")
 
-    # 2. Per-token read latency by tier (log scale bar)
+    # 2. Per-token read cost by tier (log scale bar), only for costed tiers.
     ax2 = axes[1]; ax2.set_facecolor("#f8fafc")
-    lats = [max(float(getattr(m, "kv_l1_read_lat_ms", 0) or 0), 1e-6),
-            max(float(getattr(m, "kv_l2_read_lat_ms", 0) or 0), 1e-6),
-            max(float(getattr(m, "kv_l3_read_lat_ms", 0) or 0), 1e-6)]
-    bars2 = ax2.bar(TIER_COLS, lats, color=TIER_COLORS, alpha=0.85,
-                    width=0.5, edgecolor="#94a3b8", linewidth=0.5)
-    ax2.set_yscale("log")
-    for bar, val in zip(bars2, lats):
-        ax2.text(bar.get_x() + bar.get_width()/2, val * 1.8,
-                 f"{val:.4f} ms" if val < 0.1 else f"{val:.2f} ms",
-                 ha="center", va="bottom", fontsize=8.5, color="#0f172a", fontweight="bold")
-    if lats[0] > 0:
-        for i, lat in enumerate(lats[1:], 1):
-            ax2.text(i, lat * 0.45, f"{lat/lats[0]:.0f}× slower", ha="center", va="top",
-                     fontsize=8, color=TIER_COLORS[i], fontweight="bold")
-    ax2.set_ylabel("Read latency per token (ms, log scale)", fontsize=9, color="#475569")
-    ax2.set_title(f"KV Read Latency per Token\n({_k_kb_from_bytes(m.kv_bytes_per_token):.0f} KB/token)",
+    names2 = [t["name"].replace(" ", "\n", 1) for t in costed]
+    lats_us = [t["per_token_ms"] * 1000.0 for t in costed]
+    if costed:
+        bars2 = ax2.bar(names2, lats_us, color=[_COL.get(t["key"], "#94a3b8") for t in costed],
+                        alpha=0.85, width=0.5, edgecolor="#94a3b8", linewidth=0.5)
+        ax2.set_yscale("log")
+        ax2.set_ylim(min(lats_us) * 0.3, max(lats_us) * 8)   # room for the value labels
+        base = lats_us[0] if costed[0]["key"] == "L1" else 0.0
+        for i, (bar, val) in enumerate(zip(bars2, lats_us)):
+            ax2.text(bar.get_x() + bar.get_width()/2, val * 1.6, _kvtc_fmt_tok(val / 1000.0),
+                     ha="center", va="bottom", fontsize=8.5, color="#0f172a", fontweight="bold")
+            if base > 0 and i > 0:
+                ax2.text(bar.get_x() + bar.get_width()/2, val * 0.5, f"{val/base:,.0f}× L1",
+                         ha="center", va="top", fontsize=8, color="#ffffff", fontweight="bold")
+    else:
+        ax2.text(0.5, 0.5, "No tier has a known bandwidth", ha="center", va="center",
+                 transform=ax2.transAxes, fontsize=9, color="#64748b")
+    ax2.set_ylabel("Read cost per token (µs, log scale)", fontsize=9, color="#475569")
+    ax2.set_title(f"KV Read Cost per Token, TP={kvtc.get('tp', 1):g}\n"
+                  f"({_k_kb_from_bytes(m.kv_bytes_per_token):.0f} KB/token)",
                   fontsize=10, fontweight="bold")
     ax2.tick_params(labelsize=8)
     ax2.grid(True, axis="y", alpha=0.3, color="#e2e8f0", which="both")
@@ -15525,19 +15954,33 @@ def chart_kv_tiers(m: "Metrics") -> str:
     if dram_used_gb <= 0 and not getattr(m, "dram_ts", pd.DataFrame()).empty and "used_gb" in m.dram_ts.columns:
         dram_used_gb = _k_collector_gb("used_gb", pd.to_numeric(m.dram_ts["used_gb"], errors="coerce").dropna().mean())
     dram_pct = dram_used_gb / dram_cap_gb * 100.0 if dram_cap_gb > 0 else float(getattr(m, "dram_util_pct", 0) or 0)
-    l3_cap_gb = float(getattr(m, "kv_l3_capacity_gb", 0) or 0)
-    l3_used_gb = float(getattr(m, "kv_l3_used_gb", 0) or 0)
-    l3_pct = l3_used_gb / l3_cap_gb * 100.0 if l3_cap_gb > 0 else float(getattr(m, "kv_l3_used_pct", 0) or 0)
-    names = ["HBM", "DRAM\n(hicache)", "L3\n(local storage)"]
-    pcts = [hbm_pct, dram_pct, l3_pct]
+    names = ["HBM", "DRAM\n(hicache)"]
+    pcts = [hbm_pct, dram_pct]
     labels = [f"{hbm_used_gb:.1f}/{hbm_cap_gb:.0f} GB" if hbm_cap_gb > 0 else "—",
-              f"{dram_used_gb:.1f}/{dram_cap_gb:.0f} GB" if dram_cap_gb > 0 else "—",
-              f"{l3_used_gb:.1f}/{l3_cap_gb:.0f} GB" if l3_cap_gb > 0 else "—"]
-    bars3 = ax3.bar(names, pcts, color=TIER_COLORS, alpha=0.85, width=0.45,
+              f"{dram_used_gb:.1f}/{dram_cap_gb:.0f} GB" if dram_cap_gb > 0 else "—"]
+    colors3 = [_COL["L1"], _COL["L2"]]
+    _keys = {t["key"] for t in tiers}
+    if "L3.5" in _keys:
+        l3_cap_gb = float(getattr(m, "kv_l35_capacity_gb", 0) or 0)
+        l3_used_gb = float(getattr(m, "kv_l35_used_gb", 0) or 0)
+        names.append("L3.5\n(" + next(t["name"] for t in tiers if t["key"] == "L3.5").split(" ", 1)[-1] + ")")
+        colors3.append(_COL["L3.5"])
+    else:
+        l3_cap_gb = float(getattr(m, "kv_l3_capacity_gb", 0) or 0)
+        l3_used_gb = float(getattr(m, "kv_l3_used_gb", 0) or 0)
+        names.append("L3\n(local SSD)")
+        colors3.append(_COL["L3"])
+    if "L3.5" in _keys or "L3" in _keys:
+        pcts.append(l3_used_gb / l3_cap_gb * 100.0 if l3_cap_gb > 0 else 0.0)
+        labels.append(f"{l3_used_gb:.1f}/{l3_cap_gb:.0f} GB" if l3_cap_gb > 0 else "capacity unknown")
+    else:
+        names.pop(); colors3.pop()
+    bars3 = ax3.bar(names, pcts, color=colors3, alpha=0.85, width=0.45,
                     edgecolor="#94a3b8", linewidth=0.5)
     for bar, pct, lab in zip(bars3, pcts, labels):
         ax3.text(bar.get_x() + bar.get_width()/2, min(max(pct, 0), 115) + 2,
-                 f"{pct:.1f}%\n{lab}", ha="center", va="bottom", fontsize=8.5,
+                 lab if lab == "capacity unknown" else f"{pct:.1f}%\n{lab}",
+                 ha="center", va="bottom", fontsize=8.5,
                  color="#0f172a", fontweight="bold")
     ax3.axhline(80, color="#f97316", lw=1, ls="--", alpha=0.7, label="80% pressure marker")
     ax3.axhline(100, color="#ef4444", lw=1, ls="--", alpha=0.5, label="100% capacity")
@@ -18530,6 +18973,40 @@ def img(b64: str, alt: str = "") -> str:
         return f'<div style="height:100px;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:12px">No data for {alt}</div>'
     return f'<img src="data:image/png;base64,{b64}" alt="{alt}" style="width:100%;max-width:100%;height:auto;display:block;object-fit:contain;border-radius:8px;"/>'
 
+def _title_gpus(m: "Metrics") -> str:
+    """'1× A100' for the report title: GPUs serving the model, and their model.
+
+    It printed the host's device count with "A100" hard-coded, so a TP=1 run
+    on an 8-GPU host read "8× A100", and any other GPU read as an A100.
+    """
+    sd = getattr(m, "setup_details", {}) or {}
+
+    def _num(*keys):
+        for k in keys:
+            try:
+                v = float(str(sd.get(k, "")).replace(",", "").split()[0])
+                if v > 0:
+                    return v
+            except (ValueError, IndexError):
+                pass
+        return 0.0
+    host_n = int(getattr(m, "gpu_count", 0) or 0)
+    tp, dp = _num("TP size", "tp_size", "tensor_parallel_size"), _num("DP size", "dp_size") or 1.0
+    n = int(tp * dp) if tp > 0 else host_n
+    if host_n and n > host_n:
+        n = host_n
+    name = ""
+    try:
+        _rd = getattr(m, "_amoprof_raw_dir", "")
+        if _rd and (Path(_rd) / "gpu_config.json").exists():
+            name = str(json.loads((Path(_rd) / "gpu_config.json").read_text()).get("gpu_name", ""))
+    except Exception:
+        name = ""
+    name = name or str(sd.get("GPU", "") or "")
+    mt = re.search(r"\b(GB\d{3}|[ABHL]\d{2,3}S?|MI\d{3}X?)\b", name, re.I)
+    return f"{n or '?'}&times; {mt.group(1).upper() if mt else 'GPU'}"
+
+
 def kv_card(label, value, unit="", color=TEXT_C, sub="") -> str:
     return f"""
     <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px;min-width:120px">
@@ -18616,9 +19093,9 @@ def build_html(m: Metrics, bottlenecks: list[dict], recs: list[dict],
         kv_card("Input throughput", fmt(_input_tp_mean, 1), "tok/s", PREFILL,
                 _input_tp_src),
         kv_card("Output throughput mean", fmt(m.gen_tp_mean or m.gen_tp_peak, 1), "tok/s", DECODE,
-                "Δgeneration tokens ÷ Δwindow (active mean)"),
+                "mean of sglang_gen_throughput over samples > 0 (generation-active)"),
         kv_card("Output throughput p50", fmt(m.gen_tp_p50 or m.gen_tp_mean or m.gen_tp_peak, 1), "tok/s", DECODE,
-                "median of active sglang_gen_throughput samples"),
+                "median of sglang_gen_throughput over samples > 0 (generation-active)"),
         kv_card("Peak Output throughput", fmt(m.gen_tp_peak or m.gen_tp_mean, 1), "tok/s", DECODE,
                 "peak of sglang_gen_throughput"),
         kv_card("HBM Util", fmt(m.hbm_util_pct, 1), "%", HBM_C,
@@ -18725,7 +19202,7 @@ def build_html(m: Metrics, bottlenecks: list[dict], recs: list[dict],
          "memory.total = 40960 MiB = 42.9 GB (A100 40GB). "
          "Quantisation (AWQ 4-bit) halves weight footprint, freeing ~8.75 GB/GPU for KV cache."),
         ("DRAM Used (GB)", "GB", "dram_timeseries.csv · /proc/meminfo",
-         "(MemTotal − MemFree − Buffers − Cached) [kB = 1024 B] × 1024 / 1e9",
+         "(MemTotal − MemFree − Buffers − (Cached − Shmem)) [kB = 1024 B] × 1024 / 1e9",
          "Holds: hicache L2 KV pool + model loader buffers + OS page cache."),
         ("GPU Util Mean %", "%", "gpu_timeseries.csv · nvidia-smi utilization.gpu · 1 Hz",
          "mean( gpu_util[i,t]  ∀ GPU i,  ∀ t ∈ run )",
@@ -18756,29 +19233,29 @@ def build_html(m: Metrics, bottlenecks: list[dict], recs: list[dict],
     # ── HBM/DRAM formula pre-computation (needed before formula_rows loop) ────
     _safe_tpot   = m.tpot_ms if m.tpot_ms > 0 else None
     _safe_hbm_bw = m.hbm_read_bw_gbs if m.hbm_read_bw_gbs > 0 else None
-    min_tpot_ms  = (_safe_hbm_bw / m.hbm_peak_bw_gbs * 1000) \
-                   if (_safe_hbm_bw and m.hbm_peak_bw_gbs > 0) else 0
+    # Theoretical min TPOT = weights per GPU ÷ HBM peak = TPOT × (weights ÷
+    # TPOT) ÷ peak.  Only the weights estimate carries a per-token weight
+    # volume; a measured DRAM_ACTIVE share bounds nothing per token.
+    min_tpot_ms  = (m.tpot_ms * _safe_hbm_bw / m.hbm_peak_bw_gbs) \
+                   if (m.hbm_bw_source == "estimate" and _safe_hbm_bw and _safe_tpot
+                       and m.hbm_peak_bw_gbs > 0) else 0
     gap_label    = (f"{(_safe_tpot / min_tpot_ms):.1f}× above theoretical min"
                     if (min_tpot_ms > 0 and _safe_tpot) else "N/A (TPOT not measured)")
     rw_r         = m.dram_read_bw_gbs / max(m.dram_write_bw_gbs, 0.001)
-    _hbm_example = (
-        f"Example: 70B FP16 / 8 GPUs = 17.5 GB per GPU\n"
-        f"  → 17.5 GB / {max(m.tpot_ms, 0.001)/1000:.4f}s = {m.hbm_read_bw_gbs:.1f} GB/s\n\n"
-        if m.tpot_ms > 0 else "TPOT = 0 ms (metrics unavailable for this run)\n\n"
-    )
     _hbm_floor = (
-        f"Observed {m.tpot_ms:.1f} ms = {(m.tpot_ms/min_tpot_ms):.1f}× above floor."
-        if min_tpot_ms > 0 else "TPOT not available for this run."
-    )
+        f"Theoretical min TPOT = weights ÷ HBM peak = {min_tpot_ms:.2f} ms/tok; "
+        f"observed {m.tpot_ms:.1f} ms = {(m.tpot_ms/min_tpot_ms):.1f}× above that floor."
+        if min_tpot_ms > 0 else "")
     _METRIC_FORMULAS_EXTRA = [
-        ("HBM Read BW (est.)", "GB/s", "Derived · TPOT (sglang_summary) + model architecture",
-         "model_bytes_per_GPU / TPOT_s\n"
-         "= (params × 2 bytes / n_gpus) / (tpot_ms / 1000)\n\n"
-         + _hbm_example
-         + "Timeseries modulated by GPU util % (nvidia-smi)",
-         "nsys HBM counters inactive in this profile (all = 1%). "
-         f"Theoretical min TPOT = model_bytes / HBM_peak_BW × 1000 = {min_tpot_ms:.1f} ms/tok. "
-         + _hbm_floor),
+        ("HBM BW", "GB/s",
+         "gpu_timeseries.csv hbm_bw_pct ← DCGM_FI_PROF_DRAM_ACTIVE (serving GPUs); "
+         "GPU model HBM spec",
+         "measured: mean(DRAM_ACTIVE over serving GPUs) × HBM spec  [reads + writes]\n"
+         "else estimate: params × bytes/param ÷ TP ÷ TPOT_s  [weights read per decode step]\n\n"
+         + _esc(m.hbm_bw_note or "No HBM bandwidth figure for this run."),
+         "DRAM_ACTIVE is the share of time the HBM interface was busy; it does not "
+         "split reads from writes. The estimate counts weights only (not KV reads) "
+         "and is dropped when it exceeds the device peak. " + _hbm_floor),
         ("HBM Read Txns/s", "M/s", "Derived · HBM Read BW",
          "HBM_read_BW_GB_s × 10⁹ / 64  [transactions/s]\n"
          "64 bytes = A100 HBM2e cache-line size\n\n"
@@ -18849,16 +19326,34 @@ def build_html(m: Metrics, bottlenecks: list[dict], recs: list[dict],
                 (f'<div style="font-size:10px;color:#64748b;margin-top:1px;overflow-wrap:anywhere;word-break:break-word;line-height:1.45;">{sub}</div>' if sub else '') +
                 f'</div>')
 
-    hbm_kpi_cards = "".join([
-        bw_card("HBM Read BW",  f"{m.hbm_read_bw_gbs:.0f}",  "GB/s", "#22d3ee",
-                f"{m.hbm_read_txn_M_s:.0f} M txns/s"),
-        bw_card("HBM Write BW", f"{m.hbm_write_bw_gbs:.0f}", "GB/s", "#f97316",
-                f"{m.hbm_write_txn_M_s:.0f} M txns/s"),
-        bw_card("HBM BW Util",  f"{m.hbm_bw_util_pct:.1f}",  "%",    "#a78bfa",
-                f"of {m.hbm_peak_bw_gbs:.0f} GB/s peak"),
-        bw_card("HBM Peak BW",  f"{m.hbm_peak_bw_gbs:.0f}",  "GB/s", "#475569",
-                "A100 HBM2e theoretical"),
-    ]) if m.hbm_read_bw_gbs > 0 else '<div style="color:#64748b;font-size:11px">HBM BW data not available</div>'
+    _peak_card = bw_card("HBM Peak BW",
+                         f"{m.hbm_peak_bw_gbs:.0f}" if m.hbm_peak_bw_gbs > 0 else "unknown",
+                         "GB/s" if m.hbm_peak_bw_gbs > 0 else "", "#475569",
+                         f"{m.hbm_peak_label} spec" if m.hbm_peak_label else "GPU model not in the spec table")
+    if m.hbm_bw_source == "measured":
+        hbm_kpi_cards = "".join([
+            bw_card("HBM BW (read + write)",
+                    f"{m.hbm_read_bw_gbs:.0f}" if m.hbm_peak_bw_gbs > 0 else "—", "GB/s", "#22d3ee",
+                    f"measured · {m.hbm_read_txn_M_s:.0f} M txns/s"),
+            bw_card("HBM BW Util", f"{m.hbm_bw_util_pct:.1f}", "%", "#a78bfa",
+                    "DCGM DRAM_ACTIVE · share of time the HBM interface was busy"),
+            _peak_card,
+        ])
+    elif m.hbm_bw_source == "estimate":
+        hbm_kpi_cards = "".join([
+            bw_card("HBM Read BW (est.)", f"{m.hbm_read_bw_gbs:.0f}", "GB/s", "#22d3ee",
+                    f"weights ÷ TPOT · {m.hbm_read_txn_M_s:.0f} M txns/s"),
+            bw_card("HBM Write BW (est.)", f"{m.hbm_write_bw_gbs:.0f}", "GB/s", "#f97316",
+                    "12% of read (heuristic)"),
+            bw_card("HBM BW Util (est.)", f"{m.hbm_bw_util_pct:.1f}", "%", "#a78bfa",
+                    f"of {m.hbm_peak_bw_gbs:.0f} GB/s peak" if m.hbm_peak_bw_gbs > 0 else "peak unknown"),
+            _peak_card,
+        ])
+    else:
+        hbm_kpi_cards = '<div style="color:#64748b;font-size:11px">HBM BW data not available</div>'
+    if m.hbm_bw_note:
+        hbm_kpi_cards += (f'<div class="hbm-bw-note" style="flex-basis:100%;font-size:10px;color:#64748b;'
+                          f'margin-top:4px">{_esc(m.hbm_bw_note)}</div>')
 
     # Surface the caveat banner when the TPOT-derived HBM BW is unreliable
     # for this workload (e.g. prefill-dominated, long context, or otherwise
@@ -19046,7 +19541,9 @@ def build_html(m: Metrics, bottlenecks: list[dict], recs: list[dict],
             _kpi("L3 Onboard", f"{m.kvb_onboard_tokens_rate/max(m.kvb_block_size_tokens,1):.4f}", "blk/s", "#eff6ff", "#1d4ed8",
                  f"prefetch={m.kvb_prefetched_tokens_total:,} load_back={m.kvb_loadback_tokens_total:,}"),
         ])
-    else:
+    elif m.has_l3_tier:
+        # A configured backing tier that saw no movement says so; with no
+        # backing tier at all the tile would describe a tier that is not there.
         kvb_base_cards.append(_kpi("L3 (local storage)", "none", "", "#f8fafc", "#475569",
              f"load_back-only {getattr(m, 'kvb_l3_ambiguous_loadback_tokens', 0):,} tok not counted as L3"))
     kvb_base_cards.append(_kpi("Block Lifetime", f"{m.kvb_lifetime_mean_s:.0f}", "s", "#faf5ff", "#6d28d9",
@@ -19099,8 +19596,9 @@ def build_html(m: Metrics, bottlenecks: list[dict], recs: list[dict],
             key_l = str(k).lower()
             if key_l == "instance":
                 continue
-            val = str(v)
-            klass = "setup-row-defaulted" if key_l in ("default profile", "defaulted fields") else ""
+            val = setup_display_value(m.setup_details, k, v)
+            klass = ("setup-row-defaulted" if key_l in ("default profile", "defaulted fields")
+                     or val != str(v) or str(k).startswith("⚠") else "")
             rows.append(
                 f'<tr class="{klass}"><td class="setup-key">{_html_mod.escape(str(k))}</td>'
                 f'<td class="setup-value">{_html_mod.escape(val)}</td></tr>'
@@ -19354,7 +19852,7 @@ document.addEventListener('DOMContentLoaded', function(){{
                      border-radius:20px;font-weight:700;border:1px solid #c7d2fe">AMOprof v1.0</span>
       </div>
       <div style="font-size:12px;color:#334155;font-family:monospace;margin-bottom:2px">{m.model}</div>
-      <div style="font-size:11px;color:#64748b">Run: {run_label} &middot; Duration: {m.run_duration_s/60:.0f}m &middot; {m.gpu_count}&times; A100</div>
+      <div style="font-size:11px;color:#64748b">Run: {run_label} &middot; Duration: {m.run_duration_s/60:.0f}m &middot; {_title_gpus(m)}</div>
     </div>
   </div>
   <div class="kpis" style="margin-top:16px">{kpis}</div>
@@ -19633,88 +20131,7 @@ INT4 (0.5B): {m.kv_bytes_per_token//4:,} bytes/tok → {m.kv_hbm_max_tokens*4:,}
 <!-- KV TIER COST ANALYSIS -->
 <div class="card" style="border-color:#6366f1">
   <h2 style="color:#4f46e5">&#128451; KV$ Per Cache Tier — Runtime Cost Analysis</h2>
-  <div style="font-size:11px;color:#334155;line-height:1.6;margin-bottom:14px">
-    KV cache reads happen on every prefill step. The latency cost per token depends on
-    <b>which tier</b> holds it: L1 HBM is fast (~0.16ms/token), L2 DRAM hicache is 10&times; slower,
-    and L3 KV offload is ~570&times; slower. This section shows the actual tier distribution
-    for this run and the TTFT impact if tokens had been served from each tier.
-  </div>
-
-  <!-- Tier summary cards -->
-  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px">
-    <div style="background:#eef2ff;border:1px solid #c7d2fe;border-radius:8px;padding:12px">
-      <div style="font-size:10px;color:#4f46e5;font-weight:700;text-transform:uppercase;margin-bottom:3px">L1 HBM Tokens</div>
-      <div style="font-size:20px;font-weight:800;color:#4338ca;font-family:monospace">{m.kv_l1_hbm_tokens//1000:.0f}K</div>
-      <div style="font-size:10px;color:#475569">{m.kv_l1_fill_pct:.1f}% of {m.kv_l1_capacity_tokens//1000:.0f}K cap</div>
-      <div style="font-size:10px;color:#4f46e5;font-weight:600;margin-top:2px">{m.kv_l1_read_lat_ms*1000:.2f} µs/token</div>
-    </div>
-    <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:12px">
-      <div style="font-size:10px;color:#059669;font-weight:700;text-transform:uppercase;margin-bottom:3px">L2 DRAM Tokens</div>
-      <div style="font-size:20px;font-weight:800;color:#047857;font-family:monospace">{m.kv_l2_dram_tokens//1000:.0f}K</div>
-      <div style="font-size:10px;color:#475569">{m.kv_l2_fill_pct:.1f}% of {m.kv_l2_capacity_tokens//1000:.0f}K cap</div>
-      <div style="font-size:10px;color:#059669;font-weight:600;margin-top:2px">{m.kv_l2_read_lat_ms*1000:.2f} µs/token ({(m.kv_l2_read_lat_ms/m.kv_l1_read_lat_ms) if m.kv_l1_read_lat_ms > 0 else 0:.0f}&times; L1)</div>
-    </div>
-    <div style="background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:12px">
-      <div style="font-size:10px;color:#c2410c;font-weight:700;text-transform:uppercase;margin-bottom:3px">L3 {m.l3_storage_type} Tokens</div>
-      <div style="font-size:20px;font-weight:800;color:#9a3412;font-family:monospace">{m.kv_l3_nvme_tokens//1000:.0f}K</div>
-      <div style="font-size:10px;color:#475569">L3 KV offload</div>
-      <div style="font-size:10px;color:#c2410c;font-weight:600;margin-top:2px">{m.kv_l3_read_lat_ms:.2f} ms/token ({(m.kv_l3_read_lat_ms/m.kv_l1_read_lat_ms) if m.kv_l1_read_lat_ms > 0 else 0:.0f}&times; L1)</div>
-    </div>
-    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px">
-      <div style="font-size:10px;color:#475569;font-weight:700;text-transform:uppercase;margin-bottom:3px">Weighted Avg Latency</div>
-      <div style="font-size:20px;font-weight:800;color:#334155;font-family:monospace">{m.kv_weighted_lat_ms:.4f}<span style="font-size:11px;color:#64748b"> ms/tok</span></div>
-      <div style="font-size:10px;color:#475569">across all tiers (actual mix)</div>
-    </div>
-    <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:12px">
-      <div style="font-size:10px;color:#1d4ed8;font-weight:700;text-transform:uppercase;margin-bottom:3px">TTFT (all from L1)</div>
-      <div style="font-size:20px;font-weight:800;color:#1e40af;font-family:monospace">{m.kv_ttft_l1_ms:.0f}<span style="font-size:11px;color:#64748b"> ms</span></div>
-      <div style="font-size:10px;color:#475569">HBM-only scenario</div>
-    </div>
-    <div style="background:#fef9c3;border:1px solid #fde047;border-radius:8px;padding:12px">
-      <div style="font-size:10px;color:#a16207;font-weight:700;text-transform:uppercase;margin-bottom:3px">TTFT (all from L2)</div>
-      <div style="font-size:20px;font-weight:800;color:#854d0e;font-family:monospace">{m.kv_ttft_l2_ms/1000:.1f}<span style="font-size:11px;color:#64748b"> s</span></div>
-      <div style="font-size:10px;color:#475569">DRAM-only scenario</div>
-    </div>
-    <div style="background:#fff1f2;border:1px solid #fecdd3;border-radius:8px;padding:12px">
-      <div style="font-size:10px;color:#be123c;font-weight:700;text-transform:uppercase;margin-bottom:3px">TTFT (all from L3)</div>
-      <div style="font-size:20px;font-weight:800;color:#9f1239;font-family:monospace">{m.kv_ttft_l3_ms/1000:.0f}<span style="font-size:11px;color:#64748b"> s</span></div>
-      <div style="font-size:10px;color:#475569">NVMe-only scenario</div>
-    </div>
-    <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:12px">
-      <div style="font-size:10px;color:#059669;font-weight:700;text-transform:uppercase;margin-bottom:3px">Observed TTFT</div>
-      <div style="font-size:20px;font-weight:800;color:#047857;font-family:monospace">{m.ttft_ms:.0f}<span style="font-size:11px;color:#64748b"> ms</span></div>
-      <div style="font-size:10px;color:#475569">measured this run</div>
-    </div>
-  </div>
-
-  {img(charts.get("kv_tiers",""), "KV Tier Analysis")}
-
-  <details class="fml" style="margin-top:12px">
-    <summary>&#128208; Formula &amp; Derivation — Tier Read Latency</summary>
-    <div class="fml-body">
-      <div class="fml-src">&#128202; Derived: kv_bytes_per_token (model arch) + tier bandwidth constants + SGLang metrics</div>
-      <code>KV read latency per token  =  kv_bytes_per_token / tier_bandwidth
-
-  L1 HBM  : {m.kv_bytes_per_token:,} bytes / ({m.kv_l1_bw_gbs:.0f} GB/s × 10⁹)  =  {m.kv_l1_read_lat_ms:.4f} ms/token
-  L2 DRAM : {m.kv_bytes_per_token:,} bytes / ({m.kv_l2_bw_gbs:.1f} GB/s × 10⁹)  =  {m.kv_l2_read_lat_ms:.4f} ms/token
-  L3 : {m.kv_bytes_per_token:,} bytes / ({m.kv_l3_bw_gbs:.1f} GB/s × 10⁹)   =  {m.kv_l3_read_lat_ms:.2f} ms/token
-
-Total KV read cost for {m.prefill_cache_tokens:,} cached tokens:
-  From L1 : {m.prefill_cache_tokens:,} × {m.kv_l1_read_lat_ms:.4f} ms  =  {m.kv_l1_cost_per_req_ms:.0f} ms
-  From L2 : {m.prefill_cache_tokens:,} × {m.kv_l2_read_lat_ms:.4f} ms  =  {m.kv_l2_cost_per_req_ms:.0f} ms
-  From L3 : {m.prefill_cache_tokens:,} × {m.kv_l3_read_lat_ms:.2f} ms   =  {m.kv_l3_cost_per_req_ms/1000:.0f} s
-
-Weighted latency  =  (L1_tokens×L1_lat + L2_tokens×L2_lat + L3_tokens×L3_lat)
-                  /   (L1_tokens + L2_tokens + L3_tokens)
-                  =  {m.kv_weighted_lat_ms:.4f} ms/token
-
-Bandwidth constants:
-  L1 HBM  = {m.kv_l1_bw_gbs:.0f} GB/s  (A100 HBM2e spec)
-  L2 DRAM = {m.kv_l2_bw_gbs:.1f} GB/s  (measured via AMDuProf, or {m.dram_peak_theoretical_gbs:.0f} GB/s peak — {m.dram_peak_label or 'default'})
-  L3 = {m.kv_l3_bw_gbs:.1f} GB/s  (sequential read, /dev/{m.ssd_device} spec)</code>
-      <div class="fml-note">Token tier counts sourced from SGLang: max_total_num_tokens (L1 cap), full_token_usage×cap (L1 used), hicache_host_used/total_tokens (L2), kv_l3_storage_tokens (L3). L2 BW overridden by live AMDuProf measurement when available.</div>
-    </div>
-  </details>
+  {kv_tier_cost_section_html(m, img(charts.get("kv_tiers",""), "KV Tier Analysis"))}
 </div>
 
 <div class="card">
@@ -19814,11 +20231,11 @@ Arrival rate  : \u0394(num_requests_total) / \u0394(time_sec) [req/s]</code>
     <summary>&#128208; Formula &amp; Metrics Used</summary>
     <div class="fml-body">
       <div class="fml-src">&#128202; sglang_timeseries.csv + model arch DB</div>
-      <code>Block size tokens : SGLang default = 16 tokens/block
+      <code>Block size tokens : SGLang page size = {kvb_block_size_tokens} tokens/block ({_esc(m.kvb_block_size_source or "assumed")})
 Block size MB     : block_tokens x kv_bytes_per_token / 1e6 = {kvb_block_size_mb:.2f} MB
-L1 pool blocks    : sglang_max_total_num_tokens / 16 = {kvb_l1_pool_blocks:,}
-L2 pool blocks    : sglang_hicache_host_total_tokens / 16 = {kvb_l2_pool_blocks:,}
-Offload rate      : \u0394(hicache_host_used_tokens) / 16 / run_duration_s = {kvb_offload_rate:.4f} blk/s
+L1 pool blocks    : sglang_max_total_num_tokens / {kvb_block_size_tokens} = {kvb_l1_pool_blocks:,}
+L2 pool blocks    : sglang_hicache_host_total_tokens / {kvb_block_size_tokens} = {kvb_l2_pool_blocks:,}
+Offload rate      : \u0394(hicache_host_used_tokens) / {kvb_block_size_tokens} / run_duration_s = {kvb_offload_rate:.4f} blk/s
 Eviction rate     : offload_rate x (l2_fill - 0.8) / 0.2  [when l2_fill > 80%]
 Block lifetime    : l2_pool_blocks / offload_rate = {kvb_lifetime_mean:.0f}s</code>
       <div class="fml-note">hicache_host_used_tokens from sglang_hicache_host_used_tokens[engine_type=unified]. L3 (local storage) activity is shown only when backuped_tokens_total or prefetched_tokens_total has a positive delta, or when a mapped local block trace exists. load_back-only (L2→L1 restore) and evicted-only counters are treated as ambiguous/cache-pressure signals and are not counted as L3 (local storage) usage. True per-block event logs require SGLang debug logging or blktrace.</div>
@@ -20337,38 +20754,30 @@ BW degradation (§C45/D60 bandwidth_degradation):
 §F75 HBM free (GB)     : DCGM_FI_DEV_FB_FREE [MiB] × 1,048,576 / 1e9
 §F76 HBM BW active %   : DCGM_FI_PROF_DRAM_ACTIVE × 100
                          (fraction of cycles HBM is actively transferring)
-§F77 HBM peak BW (GB/s): 2,000 GB/s (A100 HBM2e specification)
+§F77 HBM peak BW (GB/s): HBM spec of the GPU model = {(f"{m.hbm_peak_bw_gbs:g} GB/s ({_esc(m.hbm_peak_label)})" if m.hbm_peak_bw_gbs > 0 else "unknown (GPU model not in the spec table)")}
 
-Derived HBM Read BW (when DCGM_FI_PROF_DRAM_ACTIVE unavailable):
-  ASSUMPTION: pure steady-state decode (one weight pass per output token).
-  Invalid when TPOT >> ~200 ms (prefill-heavy or long context — see caveat
-  banner above the HBM tiles when this fires).
+HBM BW (measured, preferred):
+  mean over samples of [mean over serving GPUs of DRAM_ACTIVE] × HBM spec   [GB/s]
+  reads + writes together — DRAM_ACTIVE does not separate them
 
-  When hbm_used_mb_mean > 0 (measured): bytes_per_gpu = hbm_used × 0.85
-    (better — captures actual weight footprint under any quantization)
-  Otherwise: bytes_per_gpu = n_params × 2 / n_gpus  (assumes FP16 weights)
+HBM Read BW (estimate, only when there are no DRAM_ACTIVE samples):
+  weights per GPU = n_params (from the model name) × bytes/param ÷ TP
+  hbm_read_bw     = weights per GPU / (tpot_ms / 1000)               [GB/s]
+  dropped when it exceeds the HBM spec; write = 12% of read (heuristic)
+  assumes one weight pass per output token (steady-state decode)
 
-  hbm_read_bw = bytes_per_gpu / (tpot_ms / 1000)   [GB/s]
-  e.g. FP16 70B / 8 GPUs: 17.5 GB → 17.5 / 0.024s = 729 GB/s
+HBM Txns/s               : BW × 10⁹ / 64  [M/s]   (64 B cache line)
+Min TPOT (estimate only) : weights per GPU / HBM spec  [ms/tok]
 
-HBM Read Txns/s  : hbm_read_bw × 10⁹ / 64  [M/s]
-                   64B = A100 HBM2e cache-line size
-HBM Write BW     : hbm_read_bw × 0.12  (empirical: writes ≈12% of reads in decode)
-HBM Write Txns/s : hbm_write_bw × 10⁹ / 64  [M/s]
-
-Min TPOT (BW-limited): model_bytes_per_gpu / HBM_peak × 1000  [ms/tok]
-TPOT gap factor      : observed_tpot / min_tpot  (>1 = compute or other overhead)</code>
+This run: {_esc(m.hbm_bw_note or "no HBM bandwidth figure")}</code>
       <div class="fml-note">DCGM_FI_PROF_DRAM_ACTIVE requires DCGM profiling mode enabled. When absent, derivation from TPOT is accurate during pure decode phases (single large request). During batched prefill, TPOT-derived HBM BW overestimates because TPOT includes compute overhead beyond just memory reads.</div>
     </div>
   </details>
   <div style="background:#f1f5f9;border-left:3px solid #22d3ee;border-radius:0 6px 6px 0;
               padding:10px 14px;margin-top:10px;font-size:11px;color:#334155;line-height:1.6">
     <b style="color:#0f172a">Derivation:</b>
-    HBM Read BW = model_bytes_per_GPU / TPOT_s
-    = (params × 2B / n_gpus) / (tpot_ms / 1000).
-    Theoretical min TPOT = model_bytes_per_GPU / HBM_peak_BW × 1000 = {min_tpot_ms:.1f} ms/tok.
-    Observed TPOT {m.tpot_ms:.1f} ms → {gap_label}.
-    HBM util = HBM_read_BW / {m.hbm_peak_bw_gbs:.0f} GB/s = {m.hbm_bw_util_pct:.1f}%.
+    {_esc(m.hbm_bw_note or "No HBM bandwidth figure for this run.")}
+    {(f"Theoretical min TPOT = weights ÷ HBM spec = {min_tpot_ms:.2f} ms/tok; observed TPOT {m.tpot_ms:.1f} ms → {gap_label}." if min_tpot_ms > 0 else "")}
     Transactions = BW × 10⁹ / 64 bytes (cache-line size).
   </div>
 </div>
@@ -23085,8 +23494,12 @@ A run that moves down without moving right = TTFT improved from a non-caching op
             "write_txn_M_s":  round(m.hbm_write_txn_M_s, 1),
             "peak_bw":        round(m.hbm_peak_bw_gbs, 0),
             "tpot_ms":        round(m.tpot_ms, 2),
-            "min_tpot_ms":    round(m.hbm_read_bw_gbs / m.hbm_peak_bw_gbs * 1000
-                                    if (m.hbm_peak_bw_gbs > 0 and m.hbm_read_bw_gbs > 0) else 0, 2),
+            # weights ÷ peak = TPOT × (weights ÷ TPOT) ÷ peak; only the
+            # weights estimate has a per-token weight volume to bound.
+            "min_tpot_ms":    round(m.tpot_ms * m.hbm_read_bw_gbs / m.hbm_peak_bw_gbs
+                                    if (m.hbm_bw_source == "estimate" and m.hbm_peak_bw_gbs > 0
+                                        and m.hbm_read_bw_gbs > 0) else 0, 2),
+            "bw_source":      m.hbm_bw_source,
         })
         dram_cmp.append({
             "label":           label,
@@ -23133,10 +23546,10 @@ A run that moves down without moving right = TTFT improved from a non-caching op
             l2_cap             = m.kv_l2_capacity_tokens,
             l1_fill_pct        = round(m.kv_l1_fill_pct, 1),
             l2_fill_pct        = round(m.kv_l2_fill_pct, 1),
-            l1_lat_ms          = round(m.kv_l1_read_lat_ms, 4),
-            l2_lat_ms          = round(m.kv_l2_read_lat_ms, 4),
-            l3_lat_ms          = round(m.kv_l3_read_lat_ms, 4),
-            weighted_lat_ms    = round(m.kv_weighted_lat_ms, 4),
+            l1_lat_ms          = round(m.kv_l1_read_lat_ms, 7),
+            l2_lat_ms          = round(m.kv_l2_read_lat_ms, 7),
+            l3_lat_ms          = round(m.kv_l3_read_lat_ms, 7),
+            weighted_lat_ms    = round(m.kv_weighted_lat_ms, 7),
             ttft_l1_ms         = round(m.kv_ttft_l1_ms, 0),
             ttft_l2_ms         = round(m.kv_ttft_l2_ms, 0),
             ttft_l3_ms         = round(m.kv_ttft_l3_ms, 0),
@@ -24655,9 +25068,9 @@ def main():
     parser.add_argument("--prom-instance", default="", metavar="INSTANCE",
                         help="Filter all Prometheus queries to a specific instance label.\n"
                              "Equivalent to appending {instance='VALUE'} to every PromQL query.\n"
-                             "  Example: --prom-instance testhost203.example.com:30000\n"
+                             "  Example: --prom-instance testhost203.domain.com:30000\n"
                              "  Equivalent curl: curl -G '.../query' \\\n"
-                             "    --data-urlencode 'query={instance=\"testhost203.example.com:30000\"}'\n"
+                             "    --data-urlencode 'query={instance=\"testhost203.domain.com:30000\"}'\n"
                              "Use to isolate one DGX node when multiple nodes report to the same server.")
     parser.add_argument("--prom-job", default="", metavar="JOB",
                         help="Filter Prometheus queries to a specific job label.\n"
@@ -25136,6 +25549,9 @@ def main():
             except Exception:
                 pass
             html = _amoprof_storage_label_cleanup(html, getattr(m, "l3_backend_class", ""))
+            if not m.has_l3_tier:
+                html = _drop_marked_sections(html, _L3_ONLY_SECTIONS)
+            # Redaction last, so it sees the final HTML.
             html = _scrub_html(html, getattr(m, "_amoprof_raw_dir", "") or None)
             html_path.write_text(html, encoding="utf-8")
             generated.append(html_path)

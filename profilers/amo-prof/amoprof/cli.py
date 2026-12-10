@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import textwrap
+import shlex
 import shutil
 import time
 from datetime import datetime, timezone
@@ -227,6 +228,18 @@ def _fetch_sglang_server_info(args: argparse.Namespace) -> dict[str, Any]:
                 ports.append(int(_p.port))
         except Exception:
             pass
+    # analyze --prom-instance names the server being analysed.  Asking
+    # 127.0.0.1 instead described whatever ran on the machine doing the
+    # analysis: a testhost202 report took TP=8 from testhost201's own SGLang.
+    _pi = str(getattr(args, "prom_instance", "") or "")
+    if _pi and not host_explicit:
+        host = _pi.split(":")[0] or host
+        try:
+            _pp = int(_pi.rsplit(":", 1)[1]) if ":" in _pi else 0
+        except ValueError:
+            _pp = 0
+        if _pp and _pp not in ports:
+            ports.insert(0, _pp)
     for _default in (30000, 8000):
         if _default not in ports:
             ports.append(_default)
@@ -270,6 +283,143 @@ def _fetch_sglang_server_info(args: argparse.Namespace) -> dict[str, Any]:
     return {}
 
 
+_ENGINE_DEFAULT_PORT = {"vllm": 8000, "sglang": 30000}
+
+
+def _is_engine_argv(argv: "list[str]", engine: str) -> bool:
+    """argv of an inference server process (not of a shell mentioning one)."""
+    for i, tok in enumerate(argv):
+        base = tok.rsplit("/", 1)[-1]
+        if engine == "vllm":
+            if base == "vllm" and i + 1 < len(argv) and argv[i + 1] == "serve":
+                return True
+            if tok == "vllm.entrypoints.openai.api_server":
+                return True
+        elif engine == "sglang" and tok in ("sglang.launch_server", "sglang.launch_server.py"):
+            return True
+    return False
+
+
+def _argv_option(argv: "list[str]", *names: str) -> "str | None":
+    """Value of the last `--name value` / `--name=value` among `names`."""
+    val = None
+    for i, tok in enumerate(argv):
+        for n in names:
+            if tok == n and i + 1 < len(argv):
+                val = argv[i + 1]
+            elif tok.startswith(n + "="):
+                val = tok[len(n) + 1:]
+    return val
+
+
+def _find_server_argv(engine: str, port: "int | None") -> "list[str]":
+    """argv of the local `engine` server listening on `port`, from /proc.
+
+    Container processes are visible from the host, so this also finds a
+    server running in Docker.  Returns [] when none is found (not Linux, not
+    permitted, or the server runs elsewhere).
+    """
+    want = int(port or 0) or _ENGINE_DEFAULT_PORT.get(engine, 0)
+    found: "list[list[str]]" = []
+    try:
+        procs = list(Path("/proc").iterdir())
+    except Exception:
+        return []
+    for p in procs:
+        if not p.name.isdigit():
+            continue
+        try:
+            argv = [a for a in (p / "cmdline").read_bytes().decode(
+                "utf-8", "replace").split("\0") if a]
+        except Exception:
+            continue
+        if not argv or not _is_engine_argv(argv, engine):
+            continue
+        try:
+            argv_port = int(_argv_option(argv, "--port") or _ENGINE_DEFAULT_PORT.get(engine, 0))
+        except ValueError:
+            continue
+        if argv_port == want:
+            found.append(argv)
+    # Worker processes repeat the parent's argv; any one of them will do.
+    return found[0] if found else []
+
+
+def _parallel_sizes_from_argv(argv: "list[str]", engine: str) -> dict[str, Any]:
+    """TP / DP sizes from a server's launch argv.  An option that was not set
+    takes the engine's default of 1, and the source says which applied."""
+    tp_names = (("--tensor-parallel-size", "-tp") if engine == "vllm"
+                else ("--tp-size", "--tensor-parallel-size", "--tp"))
+    dp_names = (("--data-parallel-size", "-dp") if engine == "vllm"
+                else ("--dp-size", "--data-parallel-size", "--dp"))
+    out: dict[str, Any] = {}
+    for key, names in (("tp_size", tp_names), ("dp_size", dp_names)):
+        v = _argv_option(argv, *names)
+        try:
+            out[key] = int(v) if v is not None else 1
+        except ValueError:
+            out[key] = 1
+            v = None
+        out[f"_amoprof_{key}_source"] = ("launch command" if v is not None
+                                         else f"{engine} default (not set at launch)")
+    return out
+
+
+def _fetch_vllm_server_info(args: argparse.Namespace) -> dict[str, Any]:
+    """Server configuration of a vLLM server at --sglang-host/--sglang-port.
+
+    vLLM has no server_info endpoint outside dev mode; its cache configuration
+    is exported as the labels of vllm:cache_config_info on /metrics, and
+    /v1/models gives the served model and max_model_len.  Returns {} when the
+    endpoint is not vLLM.
+    """
+    import urllib.request
+
+    host = getattr(args, "sglang_host", "") or "127.0.0.1"
+    port = getattr(args, "sglang_port", None)
+    if not port:
+        return {}
+    base = f"http://{host}:{port}"
+    info: dict[str, Any] = {}
+    try:
+        with urllib.request.urlopen(f"{base}/metrics", timeout=3) as resp:
+            lines = resp.read().decode("utf-8", errors="replace").splitlines()
+    except Exception as e:
+        log.debug("vLLM /metrics not reachable at %s: %s", base, e)
+        return {}
+    for line in lines:
+        if line.startswith("vllm:cache_config_info{"):
+            labels = dict(re.findall(r'(\w+)="([^"]*)"', line.split("{", 1)[1].rsplit("}", 1)[0]))
+            info.update({k: v for k, v in labels.items()
+                         if k not in ("engine",) and not k.startswith("_")
+                         and v not in ("None", "")})
+            break
+    if not info:
+        return {}
+    try:
+        with urllib.request.urlopen(f"{base}/v1/models", timeout=3) as resp:
+            models = json.loads(resp.read().decode("utf-8", errors="replace")).get("data") or []
+        if models:
+            info["model"] = models[0].get("root") or models[0].get("id")
+            if models[0].get("max_model_len"):
+                info["max_model_len"] = models[0]["max_model_len"]
+    except Exception as e:
+        log.debug("vLLM /v1/models not reachable at %s: %s", base, e)
+    # TP / DP are not exported by vLLM; they come from the launch command,
+    # and an option not given at launch is vLLM's default of 1.
+    argv = _find_server_argv("vllm", port) if host in ("127.0.0.1", "localhost", "0.0.0.0") else []
+    if argv:
+        info["launch_command"] = " ".join(argv)
+    info.update(_parallel_sizes_from_argv(argv, "vllm"))
+    if not argv:
+        info["_amoprof_tp_size_source"] = info["_amoprof_dp_size_source"] = (
+            "vllm default (launch command not visible to amoprof)")
+    info["_amoprof_source"] = "vllm_metrics_cache_config_info"
+    info["_amoprof_source_url"] = f"{base}/metrics"
+    info["_amoprof_runtime"] = "vllm"
+    return info
+
+
 def _deep_find(obj: Any, wanted: tuple[str, ...]) -> Any:
     """Recursive case/format-insensitive lookup for server_info fields."""
     if isinstance(obj, dict):
@@ -306,6 +456,22 @@ def _server_info_to_setup_details(server_info: dict[str, Any],
     model = pick("model_path", "model", "served_model_name", "model_name", default=getattr(args, "model", "unknown"))
     tp = pick("tp_size", "tensor_parallel_size", "tp", "tensor_parallel", default=None)
     dp = pick("dp_size", "data_parallel_size", "dp", "data_parallel", default=None)
+    tp_src = si.get("_amoprof_tp_size_source") or ("server_info" if tp is not None else "")
+    dp_src = si.get("_amoprof_dp_size_source") or ("server_info" if dp is not None else "")
+    if tp is None or dp is None:
+        # Not reported: take it from the launch command, and an option not
+        # given at launch is the engine default of 1.
+        try:
+            _argv = (shlex.split(launch_text)
+                     if launch_text and not launch_text.lstrip().startswith(("{", "[")) else [])
+        except ValueError:
+            _argv = []
+        _engine = "vllm" if si.get("_amoprof_runtime") == "vllm" else "sglang"
+        _sizes = _parallel_sizes_from_argv(_argv, _engine)
+        if tp is None:
+            tp, tp_src = _sizes["tp_size"], _sizes["_amoprof_tp_size_source"]
+        if dp is None:
+            dp, dp_src = _sizes["dp_size"], _sizes["_amoprof_dp_size_source"]
     kv_dtype = pick("kv_cache_dtype", "kv_dtype", "dtype", default=None)
     page_size = pick("page_size", "hicache_page_size", "kv_cache_page_size",
                      default=(getattr(args, "sglang_page_size", 0) or None))
@@ -325,7 +491,9 @@ def _server_info_to_setup_details(server_info: dict[str, Any],
         "Model": model,
         "Model path": model,
         "TP size": tp,
+        "TP size source": tp_src,
         "DP size": dp,
+        "DP size source": dp_src,
         "KV dtype": kv_dtype,
         "Page size": page_size,
         "HiCache size": hicache_size,
@@ -349,6 +517,33 @@ def _server_info_to_setup_details(server_info: dict[str, Any],
         if len(_ssd_list) > 1:
             setup["SSD devices"] = _ssd_list
             setup["L3 (local storage) devices"] = _ssd_list
+    if si.get("_amoprof_runtime") == "vllm":
+        # vLLM cache_config_info labels: block_size is the KV page size;
+        # kv_offloading_* configure the CPU (L2) KV tier.  vLLM's native
+        # offload has no storage tier, which l3_backend resolves from
+        # HiCache=host_dram as "Host DRAM only".
+        for _k in ("SGLang server_info source URL", "SGLang launch command",
+                   "SGLang server_info raw", "HiCache path", "File storage path"):
+            setup.pop(_k, None)
+        _offload = si.get("kv_offloading_backend")
+        setup.update({
+            "Setup source": "vLLM /metrics cache_config_info + /v1/models",
+            "vLLM metrics source URL": si.get("_amoprof_source_url", ""),
+            "Runtime": "vLLM",
+            "Page size": si.get("block_size"),
+            "KV dtype": si.get("cache_dtype"),
+            "Context length": si.get("max_model_len"),
+            "Num pages/tokens": si.get("kv_cache_size_tokens"),
+            "GPU memory utilization": si.get("gpu_memory_utilization"),
+            "Prefix caching": si.get("enable_prefix_caching"),
+            "vLLM launch command": launch_text,
+            "Hierarchical cache": "enabled" if _offload else "disabled",
+            "vLLM KV offloading": (f"{_offload}, {si.get('kv_offloading_size')} GiB"
+                                   if _offload else "disabled"),
+            "vLLM server_info raw": si,
+        })
+        if _offload == "native":
+            setup["HiCache"] = "host_dram"
     if getattr(args, "sglang_host", ""):
         setup["SGLang host"] = getattr(args, "sglang_host", "")
     if getattr(args, "sglang_port", None):
@@ -416,7 +611,8 @@ def _server_info_to_setup_details(server_info: dict[str, Any],
             continue
         setup.setdefault(_lbl, _v)
 
-    return {k: v for k, v in setup.items() if v not in (None, "", [], {}) or k == "SGLang server_info raw"}
+    return {k: v for k, v in setup.items()
+            if v not in (None, "", [], {}) or k in ("SGLang server_info raw", "vLLM server_info raw")}
 
 
 def _write_setup_details_from_server_info(args: argparse.Namespace, raw_dir: Path,
@@ -442,7 +638,7 @@ def _write_setup_details_from_server_info(args: argparse.Namespace, raw_dir: Pat
             log.warning("Could not read cached server_info.json, will refetch: %s", e)
 
     if not info:
-        info = _fetch_sglang_server_info(args)
+        info = _fetch_sglang_server_info(args) or _fetch_vllm_server_info(args)
         if not info:
             return False
         # server_info echoes the launch arguments, --admin-api-key included;
@@ -635,9 +831,76 @@ def _read_model_config(model_path: "str | Path | None") -> dict:
     return {}
 
 
+def _served_model_name(raw_dir: Path) -> str:
+    """The served model's repo id from this run's setup / server info, or ""."""
+    for fname, keys in (("setup_details.json", ("Model", "Model path", "model_path")),
+                        ("server_info.json", ("model_path", "served_model_name")),
+                        ("sglang_summary.json", ("model_name",))):
+        try:
+            d = json.loads((Path(raw_dir) / fname).read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        for k in keys:
+            v = str((d or {}).get(k) or "").strip()
+            if "/" in v and not v.startswith(("/", ".", "~")) and " " not in v:
+                return v
+    return ""
+
+
+def _model_config_from_hf_cache(raw_dir: Path) -> dict:
+    """The served model's config.json from the local HuggingFace cache, if there.
+
+    Without --model-path the report sized KV from the model name; for a model
+    the architecture table does not list, that was a nominal 335 KB/token
+    against Qwen2.5-0.5B's real 12 KB/token, and its 33 GB KV pool printed
+    as 909 GB.  The config is usually already on the GPU node, in the hub
+    cache the server loaded it from, so it is looked up there by the served
+    repo id.  Only the cache is consulted: nothing is downloaded, and a name
+    is never interpreted as a filesystem path.
+    """
+    name = _served_model_name(raw_dir)
+    if not name:
+        return {}
+    folder = "models--" + name.replace("/", "--")
+    for root in _hf_cache_roots():
+        repo_dir = root / folder
+        try:
+            if not repo_dir.is_dir():
+                continue
+        except OSError:          # e.g. /root/.cache when not running as root
+            continue
+        for snap in _hf_snapshot_dirs(repo_dir):
+            cfg = _read_model_config(snap / "config.json")
+            if cfg:
+                cfg["_amoprof_model_name"] = name
+                cfg["_amoprof_model_name_source"] = (
+                    "served model name, config found in the local HuggingFace cache")
+                log.info("Model config for %s found in the local HuggingFace cache: %s",
+                         name, snap / "config.json")
+                return cfg
+    return {}
+
+
 def _write_model_config(raw_dir: Path, args: "argparse.Namespace | None" = None) -> dict:
-    """Persist the served model's config to raw/model_config.json."""
-    cfg = _read_model_config(getattr(args, "model_path", "") if args else "")
+    """Persist the served model's config to raw/model_config.json.
+
+    From --model-path when given; otherwise, when the run has no model config
+    yet (none from --model-path or amoprof_model_config_* metrics), from the
+    local HuggingFace cache by the served model name.
+    """
+    _mp_arg = getattr(args, "model_path", "") if args else ""
+    if not _mp_arg:
+        if (Path(raw_dir) / "model_config.json").is_file():
+            return {}
+        cfg = _model_config_from_hf_cache(Path(raw_dir))
+        if cfg:
+            try:
+                (Path(raw_dir) / "model_config.json").write_text(
+                    json.dumps(cfg, indent=2, default=str), encoding="utf-8")
+            except Exception as e:
+                log.warning("failed to write model_config.json: %s", e)
+        return cfg
+    cfg = _read_model_config(_mp_arg)
     if not cfg:
         return {}
     # An explicitly supplied --model-path is a statement of intent and must
@@ -669,6 +932,75 @@ def _write_model_config(raw_dir: Path, args: "argparse.Namespace | None" = None)
     except Exception as e:
         log.warning("failed to write model_config.json: %s", e)
     return cfg
+
+
+def _gpu_config_from_amd_smi() -> dict[str, Any]:
+    """Static GPU inventory from `amd-smi static`, in _write_gpu_config's shape.
+    {} when amd-smi is absent or reports no GPU."""
+    import subprocess as _sp
+    try:
+        out = _sp.check_output(["amd-smi", "static", "--asic", "--vram", "--bus", "--json"],
+                               stderr=_sp.DEVNULL, timeout=15).decode("utf-8", "replace")
+        data = json.loads(out)
+    except Exception:
+        return {}
+    gpus: list[dict[str, Any]] = []
+    for g in (data.get("gpu_data", []) if isinstance(data, dict) else data) or []:
+        asic, vram, bus = g.get("asic") or {}, g.get("vram") or {}, g.get("bus") or {}
+        size = vram.get("size") or {}
+        try:
+            mem_mib = float(size.get("value") if isinstance(size, dict) else size)
+        except (TypeError, ValueError):
+            mem_mib = 0.0
+        gen = str(bus.get("pcie_interface_version") or "").replace("Gen", "").strip()
+        gpus.append({
+            "index": int(g.get("gpu", len(gpus))),
+            "name": asic.get("market_name") or "AMD GPU",
+            "uuid": bus.get("bdf", ""),
+            "memory_total_mib": mem_mib,
+            "memory_total_gb": round(mem_mib / 1024.0, 3),
+            "memory_type": vram.get("type", ""),
+            "gfx_target": asic.get("target_graphics_version", ""),
+            "compute_units": asic.get("num_compute_units", ""),
+            "pcie_gen_max": gen,
+            "pcie_width_max": bus.get("max_pcie_width", ""),
+        })
+    if not gpus:
+        return {}
+    per_gpu_gb = max(x["memory_total_gb"] for x in gpus)
+    cfg: dict[str, Any] = {
+        "gpus": gpus,
+        "gpu_count": len(gpus),
+        "gpu_name": gpus[0]["name"],
+        "hbm_per_gpu_gb": per_gpu_gb,
+        "hbm_total_gb": round(per_gpu_gb * len(gpus), 3),
+        "_amoprof_source": "amd-smi static",
+    }
+    try:
+        import socket as _socket
+        cfg["hostname"] = _socket.gethostname().split(".")[0]
+    except Exception:
+        pass
+    return cfg
+
+
+def _relabel_report_for_engine(path: "Path | str | None", raw_dir: Path) -> None:
+    """Reword a finished report for the inference engine that produced the run
+    (report/engine_labels.py).  A no-op for SGLang runs."""
+    try:
+        server_type = json.loads((Path(raw_dir) / "sglang_summary.json").read_text(
+            encoding="utf-8")).get("server_type", "")
+    except Exception:
+        return
+    if server_type != "vllm" or not path or not Path(path).exists():
+        return
+    try:
+        from .report.engine_labels import relabel_html
+        p = Path(path)
+        p.write_text(relabel_html(p.read_text(encoding="utf-8"), server_type), encoding="utf-8")
+        log.info("Reworded report for %s: %s", server_type, p)
+    except Exception as e:
+        log.warning("engine relabel of %s failed: %s", path, e)
 
 
 def _write_gpu_config(raw_dir: Path, args: "argparse.Namespace | None" = None) -> dict[str, Any]:
@@ -742,12 +1074,16 @@ def _write_gpu_config(raw_dir: Path, args: "argparse.Namespace | None" = None) -
                 cfg["driver_version"] = drv[0].strip()
         except Exception:
             pass
-    except FileNotFoundError:
-        log.info("nvidia-smi not found — skipping gpu_config.json")
-        return {}
+    except FileNotFoundError as e:
+        cfg = _gpu_config_from_amd_smi()
+        if not cfg:
+            log.info("nvidia-smi and amd-smi not found — skipping gpu_config.json")
+            return {}
     except Exception as e:
-        log.warning("Could not capture GPU config from nvidia-smi: %s", e)
-        return {}
+        cfg = _gpu_config_from_amd_smi()
+        if not cfg:
+            log.warning("Could not capture GPU config from nvidia-smi: %s", e)
+            return {}
 
     # Tensor/data parallelism decides how many of these devices the inference
     # server is actually using, which is the correct denominator for HBM
@@ -785,6 +1121,23 @@ def _write_gpu_config(raw_dir: Path, args: "argparse.Namespace | None" = None) -
             "not that the server is single-GPU. HBM capacity uses TP=%d.",
             tp_i, _tp_setup, tp_i, tp_i)
     dp_i = _as_int(dp, 0) or 1
+    # --setup-details-override means the operator's file describes the run;
+    # its TP/DP win over a live /server_info, which describes whatever server
+    # answers now (a testhost202 TP=1 run was reported as 8 GPUs in use).
+    if args is not None and getattr(args, "setup_details_override", False):
+        try:
+            from .config_checks import load_setup as _ls
+            _ov = _ls(getattr(args, "setup_details", ""))
+        except Exception:
+            _ov = {}
+        _tp_ov = _as_int(_ov.get("TP size") or _ov.get("tp_size"), 0)
+        _dp_ov = _as_int(_ov.get("DP size") or _ov.get("dp_size"), 0)
+        if _tp_ov > 0:
+            if tp_i and tp_i != _tp_ov:
+                log.info("GPU config: --setup-details-override TP=%d replaces server_info TP=%d.",
+                         _tp_ov, tp_i)
+            tp_i = _tp_ov
+            dp_i = _dp_ov or dp_i
     gpus_in_use = tp_i * dp_i if tp_i > 0 else 0
     if gpus_in_use <= 0 or gpus_in_use > len(cfg["gpus"]):
         gpus_in_use = len(cfg["gpus"])
@@ -892,8 +1245,14 @@ def report_filename(raw_dir: Path, report_type: str,
     # "Host" in setup_details is often SGLang's --host bind address
     # (0.0.0.0), which says nothing about the node; skip such values.
     _bind_addrs = {"0.0.0.0", "::", "[::]", "127.0.0.1", "::1", "localhost"}
+    # The analysed server's host from its Prometheus labels comes before
+    # gpu_config's hostname, which is the machine that ran the analysis: a
+    # testhost202 report analysed on testhost201 was named after testhost201.
+    _prom_si = (_load("sglang_summary.json").get("prometheus_server_info") or {})
+    _prom_si = _prom_si if isinstance(_prom_si, dict) else {}
     node = next((str(v) for v in (setup.get("Host"), setup.get("host"),
-                                  setup.get("Hostname"), gcfg.get("hostname"))
+                                  setup.get("Hostname"), _prom_si.get("Host"),
+                                  gcfg.get("hostname"))
                  if v and str(v).strip().lower() not in _bind_addrs), "")
     if not node:
         try:
@@ -992,6 +1351,36 @@ def _apply_benchmark_to_setup(args, raw_dir: Path) -> None:
         sd_path.write_text(json.dumps(sd, indent=2, default=str), encoding="utf-8")
     except Exception as e:
         log.warning("could not record --benchmark in setup_details: %s", e)
+
+
+def _warn_missing_params(args, command: str, raw_dir: "Path | None" = None) -> list:
+    """Warn, at start, about parameters left to a default that affects the results.
+
+    Nothing is required: a report made without them was simply not told, and
+    the operator only found out from the report.  Returns the messages.
+    """
+    given = getattr(args, "_given_opts", set()) or set()
+    msgs = []
+    if "--output-dir" not in given:
+        _dst = (Path(args.output_dir).expanduser().resolve() if getattr(args, "output_dir", "")
+                else (Path(args.run_dir).expanduser().resolve()
+                      if getattr(args, "run_dir", "") else Path(".").resolve()))
+        msgs.append(f"no --output-dir: output goes to the default, {_dst}")
+    _has_cfg = bool(raw_dir and (Path(raw_dir) / "model_config.json").exists())
+    if not getattr(args, "model_path", "") and not _has_cfg:
+        msgs.append("no --model-path: KV bytes per token will be estimated from the model "
+                    "name" + (" unless the window carries amoprof_model_config_* metrics"
+                              if command == "analyze" and getattr(args, "prometheus", None) else "")
+                    + ", so every KV figure in GB is approximate")
+    if command == "analyze" and getattr(args, "prometheus", None):
+        if not getattr(args, "start", "") and not getattr(args, "end", ""):
+            msgs.append("no --start/--end: the last hour up to now is analysed")
+        if not getattr(args, "prom_instance", ""):
+            msgs.append("no --prom-instance: the GPU host is inferred; on a Prometheus shared "
+                        "by several hosts their metrics can be mixed")
+    for m in msgs:
+        log.warning("Parameter not provided — %s.", m)
+    return msgs
 
 
 def _check_config_or_stop(args, setup: dict, observed: "set | None", source: str) -> int:
@@ -2052,15 +2441,18 @@ def _resolve_run_and_raw_dir(path: Path, *, create: bool = False) -> tuple[Path,
     """
     p = Path(path).expanduser().resolve()
 
+    # User passed a flat/new-style output/run directory.  Checked before the
+    # raw-dir test because collect also writes marker files (setup_details.json,
+    # collection_output_manifest.json) at the top of the run directory, which
+    # made the run directory itself pass as its own raw/.
+    child = p / "raw"
+    if p.name != "raw" and _raw_dir_has_amoprof_data(child):
+        return p, child, "output-dir/raw"
+
     # User passed the raw directory itself.
     if _raw_dir_has_amoprof_data(p):
         run_dir = p.parent if p.name == "raw" else p
         return run_dir, p, "raw-dir"
-
-    # User passed a flat/new-style output/run directory.
-    child = p / "raw"
-    if _raw_dir_has_amoprof_data(child):
-        return p, child, "output-dir/raw"
 
     # User passed a higher-level output directory from an older collection.  Pick
     # the most recent nested raw directory with AMOprof markers, preferring
@@ -2416,6 +2808,7 @@ def _collect(args: argparse.Namespace) -> int:
                                     local_block_devices() or None, "on this host")
     if _rc_cfg:
         return _rc_cfg
+    _warn_missing_params(args, "collect")
 
     output_base = Path(args.output_dir).expanduser().resolve()
 
@@ -2839,16 +3232,19 @@ def _collect(args: argparse.Namespace) -> int:
         sglang_samples: list[dict] = []
         sglang_source = ""
         sglang_elapsed = 0.0
+        sglang_server_type = "sglang"
         sglang_obj = collectors.get("sglang")
         if sglang_obj is not None:
             sglang_samples = getattr(sglang_obj, "raw_samples", []) or []
             sglang_source  = getattr(sglang_obj, "prometheus_url", "")
             sglang_elapsed = float(getattr(sglang_obj, "elapsed_s", 0.0))
+            sglang_server_type = str(getattr(sglang_obj, "server_type", "sglang"))
         written = write_amoprof_files(raw_dir, t0,
                                        sglang_samples=sglang_samples,
                                        sglang_source=sglang_source,
                                        sglang_elapsed_s=sglang_elapsed,
-                                       sglang_model=str(getattr(args, "model", "unknown")))
+                                       sglang_model=str(getattr(args, "model", "unknown")),
+                                       sglang_server_type=sglang_server_type)
         if written:
             log.info("Wrote amoprof-compatible files: %s",
                      ", ".join(sorted(written.keys())))
@@ -2900,6 +3296,7 @@ def _collect(args: argparse.Namespace) -> int:
                     log.info("Enhanced report (%s theme): %s", _theme, report_path)
                 except Exception as e:
                     log.warning("report enhancer failed: %s", e)
+            _relabel_report_for_engine(report_path, raw_dir)
             _static_path = report_path
         else:
             log.warning("amoprof report generation returned %s", rc)
@@ -2914,6 +3311,7 @@ def _collect(args: argparse.Namespace) -> int:
             label = getattr(args, "label", "") or out_dir.name
             _build_interactive(raw_dir, int_path, run_label=str(label))
             log.info("Wrote interactive report: %s", int_path)
+            _relabel_report_for_engine(int_path, raw_dir)
             _interactive_path = int_path
         except Exception as e:
             log.warning("interactive report failed: %s", e)
@@ -2933,6 +3331,7 @@ def _collect(args: argparse.Namespace) -> int:
                 net_iface=getattr(args, "net_iface", "") or "",
             )
             log.info("Wrote combined report: %s", combined_path)
+            _relabel_report_for_engine(combined_path, raw_dir)
         except Exception as e:
             log.warning("combined report failed: %s", e)
     elif _combined:
@@ -3306,7 +3705,7 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Filter all PromQL queries to one Prometheus 'instance' "
                         "label. Use this to isolate one node when multiple "
                         "nodes report to the same Prometheus server. "
-                        "Example: --prom-instance testhost203.example.com:30000")
+                        "Example: --prom-instance testhost203.domain.com:30000")
     a.add_argument("--prom-job", default="",
                    help="Filter to a specific Prometheus job label. "
                         "Example: --prom-job sglang  (or dcgm, node, ipmi_exporter). "
@@ -3421,18 +3820,22 @@ def _build_parser() -> argparse.ArgumentParser:
                         "and both raw data and reports land in it. "
                         "Default: the run-dir itself (original behaviour).")
     # ── Report flags (apply in all modes) ───────────────────────────────────
-    a.add_argument("--amoprof-report", action="store_true",
-                   help="Generate the static amoprof_report.html (matplotlib PNGs "
-                        "with full bottleneck analysis, KPI cards, and formulas).")
+    a.add_argument("--endreport", "--amoprof-report", dest="amoprof_report",
+                   action="store_true",
+                   help="Generate the End Report — the static deep-dive "
+                        "(matplotlib PNGs with full bottleneck analysis, KPI cards, "
+                        "and formulas) — and, with --combined-report, add it as the "
+                        "End Report tab. Off by default. --amoprof-report is the "
+                        "older name for the same flag.")
     a.add_argument("--interactive-report", action="store_true",
                    help="Generate the interactive amoprof_interactive.html "
                         "(Plotly hover charts, cake-ordered sections).")
     a.add_argument("--combined-report", action="store_true",
-                   help="Generate a single amoprof_combined.html that embeds BOTH "
-                        "the static and interactive reports in two tabs "
-                        "(⚡ Interactive | 📊 Static). Implies --amoprof-report "
-                        "and --interactive-report — both are generated and then "
-                        "merged. Use this as the default one-file-to-share output.")
+                   help="Generate a single amoprof_combined.html with the "
+                        "Executive and Interactive reports in tabs. Implies "
+                        "--interactive-report. The End Report tab is added only "
+                        "with --endreport. Use this as the default "
+                        "one-file-to-share output.")
     a.add_argument("--layered-report", action="store_true",
                    help="Generate amoprof_layered.html — one <section> per "
                         "AI-stack layer, driven by amoprof.layers.LayerModule."
@@ -4344,6 +4747,14 @@ def _analyze(args) -> int:
         f"on {_cfg_host} in the analysed window (node_exporter)" if _cfg_host else "for this run")
     if _rc_cfg:
         return _rc_cfg
+    _warn_raw = None
+    if run_dir_arg:
+        try:
+            _, _warn_raw, _ = _resolve_run_and_raw_dir(Path(run_dir_arg).expanduser().resolve(),
+                                                       create=False)
+        except Exception:
+            _warn_raw = None
+    _warn_missing_params(args, "analyze", _warn_raw)
 
     # ── 2. Determine the working run_dir and report_dir ─────────────────────
     # run_dir  = where raw data lives (source for the report builder)
@@ -4548,12 +4959,14 @@ def _analyze(args) -> int:
         log.debug("raw-dir audit failed: %s", e)
 
     # ── Resolve effective report flags ──────────────────────────────────────
-    # --combined-report implies both --amoprof-report and --interactive-report
+    # --combined-report implies --interactive-report.  The End Report (the
+    # static deep-dive) is built only with --endreport (alias --amoprof-report);
+    # without it the combined report has the Executive and Interactive tabs.
     _combined = getattr(args, "combined_report", False)
     from datetime import datetime as _dt_now
     # Single timestamp per invocation so the static / interactive /
     # combined reports of one run share an identical name stem.
-    _do_static      = getattr(args, "amoprof_report",    False) or _combined
+    _do_static      = getattr(args, "amoprof_report",    False)
     _do_interactive = getattr(args, "interactive_report", False) or _combined
 
     _static_path:      "Path | None" = None
@@ -4588,6 +5001,7 @@ def _analyze(args) -> int:
                     log.info("Enhanced report (%s theme): %s", _theme, report_path)
                 except Exception as e:
                     log.warning("report enhancer failed: %s", e)
+            _relabel_report_for_engine(report_path, raw_dir)
             _static_path = report_path
         else:
             log.warning("amoprof report generation returned %s", rc)
@@ -4602,12 +5016,15 @@ def _analyze(args) -> int:
                                     window_start=_report_win[0], window_end=_report_win[1])
             _build_interactive(raw_dir, int_path, run_label=run_dir.name)
             log.info("Wrote interactive report: %s", int_path)
+            _relabel_report_for_engine(int_path, raw_dir)
             _interactive_path = int_path
         except Exception as e:
             log.warning("interactive report failed: %s", e)
 
     # ── 7. Combined tabbed report ────────────────────────────────────────────
-    if _combined and _static_path and _interactive_path:
+    # The End Report tab is included only when it was asked for (--endreport);
+    # asked for but failed still skips the combined report, as before.
+    if _combined and _interactive_path and (_static_path or not _do_static):
         try:
             from .report.combined import build_combined_report
             combined_path = report_dir / report_filename(raw_dir, "combined", when=_report_ts,
@@ -4620,12 +5037,16 @@ def _analyze(args) -> int:
                 run_label=run_dir.name,
                 theme=_theme,
                 net_iface=getattr(args, "net_iface", "") or "",
+                include_end_report=bool(_do_static),
             )
-            log.info("Wrote combined report: %s", combined_path)
+            log.info("Wrote combined report: %s%s", combined_path,
+                     "" if _do_static else " (no End Report tab; pass --endreport to add it)")
+            _relabel_report_for_engine(combined_path, raw_dir)
         except Exception as e:
             log.warning("combined report failed: %s", e)
     elif _combined:
-        log.warning("combined report skipped — static or interactive generation failed")
+        log.warning("combined report skipped — %s generation failed",
+                    "End Report" if (_do_static and not _static_path) else "interactive")
 
     # ── 8. Layered per-layer report ─────────────────────────────────────────
     # Additive: runs alongside the existing reports. Stage 4 output, driven
@@ -4654,6 +5075,8 @@ def main(argv: list[str] | None = None) -> int:
             "service", "--version", "-h", "--help"}:
         raw_argv = ["collect"] + raw_argv
     args = parser.parse_args(raw_argv)
+    # Options actually typed, so a default can be told from a choice.
+    args._given_opts = {t.split("=", 1)[0] for t in raw_argv if t.startswith("--")}
     _setup_logging(getattr(args, "verbose", False))
     if args.command == "analyze":
         return _analyze(args)
@@ -5196,6 +5619,7 @@ def _aggregate(args) -> int:
                     enhance_report(report_path, raw_dir=merged_raw, theme=_theme)
                 except Exception as e:
                     log.warning("Enhancer failed: %s", e)
+            _relabel_report_for_engine(report_path, merged_raw)
             _static_path = report_path
         else:
             log.warning("Static report generation returned rc=%s", rc)
@@ -5208,6 +5632,7 @@ def _aggregate(args) -> int:
                                     window_start=_report_win[0], window_end=_report_win[1])
             _build_int(merged_raw, int_path, run_label=run_label)
             log.info("Wrote interactive report: %s", int_path)
+            _relabel_report_for_engine(int_path, merged_raw)
             _interactive_path = int_path
         except Exception as e:
             log.warning("Interactive report failed: %s", e)
@@ -5227,6 +5652,7 @@ def _aggregate(args) -> int:
                 net_iface=getattr(args, "net_iface", "") or "",
             )
             log.info("Wrote combined report: %s", combined_path)
+            _relabel_report_for_engine(combined_path, merged_raw)
         except Exception as e:
             log.warning("Combined report failed: %s", e)
     elif _combined:

@@ -33,9 +33,13 @@ import re
 import logging
 from pathlib import Path
 try:
-    from amoprof.report.metric_kernels import gb_from_mib as _gb_from_mib
+    from amoprof.report.metric_kernels import (
+        gb_from_mib as _gb_from_mib, resolve_gpu_hbm as _resolve_gpu_hbm,
+        hbm_bandwidth_from_activity as _hbm_bw_from_activity, gpu_rows_from_csv as _gpu_rows_csv)
 except Exception:  # pragma: no cover - standalone/bundled execution
-    from metric_kernels import gb_from_mib as _gb_from_mib  # type: ignore
+    from metric_kernels import (  # type: ignore
+        gb_from_mib as _gb_from_mib, resolve_gpu_hbm as _resolve_gpu_hbm,
+        hbm_bandwidth_from_activity as _hbm_bw_from_activity, gpu_rows_from_csv as _gpu_rows_csv)
 
 log = logging.getLogger("amoprof.enhancer")
 
@@ -230,26 +234,29 @@ CHART_EXPLANATIONS: dict[str, tuple[str, str]] = {
     ),
 
     "per cache tier": (
-        "Per-tier (L1=HBM / L2=DRAM / L3 (local storage)=SSD; L3=AI Memory Node/remote storage) token distribution and "
-        "access cost — translates tier occupancy into latency impact.",
-        "What you are looking at: Two panels:\n"
-        "(1) Token distribution: stacked bar or time series showing what "
-        "fraction of active KV tokens live in each tier.\n"
-        "(2) Tier cost analysis: access latency per tier (L1 ~1 µs, "
-        "L2 ~10 µs, L3 ~100 µs) weighted by token fractions to give "
-        "a weighted-average KV access cost.\n\n"
-        "How to read: 100 % L1 = ideal (working set fits in HBM). "
-        "50 % L1 / 50 % L2 = active DRAM staging, manageable. "
-        "Any L3 (AI Memory Node / remote storage) fraction = L3 local storage on the critical decode path, "
-        "adds 100–500 µs per decode step per session.\n\n"
-        "For KV$: The cost chart is the direct translation from "
-        "'where are my tokens' to 'what does it cost per generated "
-        "token'. L3 (AI Memory Node / remote storage) hit at 100 µs × 1000 decode steps × 100 "
-        "concurrent sessions = 10 s of aggregate L3 (local storage) latency per "
-        "generated sequence.\n\n"
-        "What to do: If L3 (AI Memory Node / remote storage) > 20 % of tokens during decode, either "
-        "reduce session count, add DRAM (expand L2 tier), or upgrade "
-        "to faster NVMe."
+        "Per-tier read cost of cached KV (L1 = GPU HBM, L2 = host DRAM, "
+        "L3 = local SSD, L3.5 = remote KV store such as Mooncake) — translates "
+        "where cached tokens live into prefill time per request.",
+        "What you are looking at: three panels, drawn from the same calculation "
+        "as the cards and the formula box.\n"
+        "(1) Tier mix: KV tokens resident in each tier, capped at the tier's "
+        "capacity — the weights of the actual-mix cost.\n"
+        "(2) Read cost per token: KV bytes per token / (path bandwidth × parallel "
+        "links). L1 is the GPU's HBM spec and L2 the GPU's PCIe link spec, each "
+        "× TP because every rank reads its own 1/TP share over its own link; an "
+        "L3 / L3.5 link figure comes only from the setup file and is one shared link.\n"
+        "(3) Tier fill: used / capacity of each tier.\n\n"
+        "How to read: per request, cache read from a tier = mean cached tokens per "
+        "request × that tier's per-token cost. 'TTFT if all from X' keeps the "
+        "observed TTFT's non-cache part fixed and swaps in tier X's read time; the "
+        "actual tier mix reproduces the observed TTFT (self-check in the formula box).\n\n"
+        "For KV$: a tier whose per-request read time is a large share of the "
+        "observed TTFT is where cache placement matters. A tier shown as omitted "
+        "has no known link bandwidth; it is not guessed.\n\n"
+        "What to do: if the L2 or L3 / L3.5 scenario sits far above the observed "
+        "TTFT, keep the hot prefix set in L1 / L2 (larger KV pool, FP8 KV, more "
+        "host cache). To cost L3 or L3.5, add \"L3 read GB/s\" or \"L3.5 link GB/s\" "
+        "to the setup file."
     ),
 
     "session / stream": (
@@ -938,6 +945,16 @@ def _build_tooltip_data(raw_dir: Path) -> dict[str, str]:
     gpu = _read_json(raw_dir / "gpu_summary.json")
     if gpu:
         gpu_tt = _gpu_tooltip_stats_from_timeseries(raw_dir, gpu)
+        # The serving GPUs' figures, by the rule the tiles beside these charts
+        # use; gpu_summary's means cover every GPU on the node.
+        _rows_bw = _gpu_rows_csv(raw_dir / "gpu_timeseries.csv")
+        _h = _resolve_gpu_hbm(gpu, _read_json(raw_dir / "setup_details.json"),
+                              _read_json(raw_dir / "gpu_config.json"), gpu_rows=_rows_bw)
+        if _h.get("serving_gpu_idx") and _h.get("per_gpu_used_gb", 0) > 0:
+            gpu_tt["hbm_used_mb_mean"] = _h["per_gpu_used_gb"] * 1e9 / 1048576.0
+            if gpu_tt.get("hbm_total_mb_per_gpu", 0) > 0:
+                gpu_tt["hbm_util_pct_mean"] = (gpu_tt["hbm_used_mb_mean"]
+                                               / gpu_tt["hbm_total_mb_per_gpu"] * 100.0)
         _gpu_label = (
             f"<b>{gpu_tt.get('gpu_count', 0)} active GPUs</b>"
             if gpu_tt.get('raw_gpu_count', 0) and gpu_tt.get('gpu_count', 0) != gpu_tt.get('raw_gpu_count', 0)
@@ -955,10 +972,16 @@ def _build_tooltip_data(raw_dir: Path) -> dict[str, str]:
             f"<b>Power</b> peak {gpu_tt.get('power_w_peak', 0):.0f} W/GPU<br>"
             f"<span style='color:#94a3b8'>Source: {gpu_tt.get('source', 'summary')}</span>"
         )
+        _a = _hbm_bw_from_activity(_rows_bw, _h.get("serving_gpu_idx") or None)
+        _fill = (_h["per_gpu_used_gb"] / _h["per_gpu_total_gb"] * 100.0
+                 if _h.get("per_gpu_total_gb", 0) > 0 else float(gpu.get("hbm_util_pct_mean", 0) or 0))
+        _which = (f"serving GPU(s) {_h['serving_gpu_idx']}"
+                  if _h.get("gpus_present", 0) > len(_h.get("serving_gpu_idx") or []) else "all GPUs")
         tt["hbm (gpu) bandwidth"] = (
-            f"<b>HBM util</b> {gpu.get('hbm_util_pct_mean', 0):.0f}% · "
-            f"DCGM active {gpu.get('dcgm_hbm_bw_active_pct', 0):.0f}%<br>"
-            f"<b>HBM used</b> {_gb_from_mib(gpu.get('hbm_used_mb_mean', 0)):.1f} GB mean"
+            f"<b>HBM fill</b> {_fill:.0f}% · "
+            f"DCGM DRAM active {(_a['util_pct'] if _a else float(gpu.get('dcgm_hbm_bw_active_pct', 0) or 0)):.1f}%<br>"
+            f"<b>HBM used</b> {_h.get('per_gpu_used_gb', 0):.1f} GB/GPU mean<br>"
+            f"<span style='color:#94a3b8'>{_which}</span>"
         )
 
     smart = _read_json(raw_dir / "smart_summary.json")
