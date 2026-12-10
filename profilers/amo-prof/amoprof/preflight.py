@@ -261,6 +261,36 @@ def check_nvidia_gpu() -> CheckResult:
                         detail=f"{len(gpus)} GPU(s): {gpus[0].split(',')[1].strip()}")
 
 
+def check_amd_gpu() -> CheckResult:
+    """amd-smi: the GPU collector's path on AMD Instinct hosts."""
+    if not shutil.which("amd-smi"):
+        return CheckResult(
+            "amd-smi (AMD ROCm)", "fail",
+            detail="amd-smi not in PATH",
+            fix="Install ROCm (amd-smi ships with it); verify with: amd-smi list",
+            impact=["GPU utilization, HBM occupancy, power, temperature timelines"],
+        )
+    try:
+        from .collectors.gpu import _amd_smi_query
+        gpus = _amd_smi_query()
+    except Exception as e:
+        return CheckResult(
+            "amd-smi (AMD ROCm)", "fail",
+            detail=f"amd-smi metric failed: {str(e)[:120]}",
+            fix="Check 'amd-smi metric' manually; verify the amdgpu driver is loaded",
+            impact=["GPU charts (driver/runtime mismatch)"],
+        )
+    if not gpus:
+        return CheckResult(
+            "amd-smi (AMD ROCm)", "fail",
+            detail="amd-smi ran but reports 0 GPUs",
+            fix="Container may not have /dev/kfd and /dev/dri access",
+            impact=["GPU charts (no GPUs visible)"],
+        )
+    return CheckResult("amd-smi (AMD ROCm)", "pass",
+                       detail=f"{len(gpus)} GPU(s), {gpus[0]['mem_total']:.0f} MB VRAM each")
+
+
 def check_dcgm() -> CheckResult:
     """DCGM via dcgmi — the deeper GPU metrics path. nvidia-smi alone covers
     basic util/HBM/power; DCGM unlocks DRAM_ACTIVE / TENSOR_ACTIVE etc."""
@@ -930,8 +960,16 @@ def run_sanity_checks(args, sglang_host: str, sglang_port: int) -> list[CheckRes
         results.append(check_ssd_device(_dev))
     results.append(check_iostat())
     results.append(check_vmstat())
-    results.append(check_nvidia_gpu())
-    results.append(check_dcgm())
+    # The GPU collector falls back to amd-smi when nvidia-smi is unusable, so
+    # either vendor satisfies the GPU requirement; DCGM only applies to NVIDIA.
+    _gpu = check_nvidia_gpu()
+    if _gpu.status != "pass":
+        _amd = check_amd_gpu()
+        if _amd.status == "pass":
+            _gpu = _amd
+    results.append(_gpu)
+    if _gpu.name.startswith("nvidia"):
+        results.append(check_dcgm())
     if sglang_port:
         results.append(check_sglang_endpoint(sglang_host, sglang_port))
 

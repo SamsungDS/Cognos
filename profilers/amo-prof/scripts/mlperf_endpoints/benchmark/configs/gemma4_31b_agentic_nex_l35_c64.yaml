@@ -1,0 +1,50 @@
+# Gemma 4 31B multi-turn agentic-coding benchmark on Nex Agent-SFT
+# (agentic_coding split, converted with convert_nex_agentic.py). Not the
+# official MLPerf agentic dataset; see examples/10_Agentic_Inference.
+name: "gemma4-31b-agentic-nex-l35-c64"
+version: "1.0"
+type: "online"
+
+model_params:
+  name: "google/gemma-4-31b-it"
+  tokenizer_name: "/root/.cache/huggingface/hub/models--google--gemma-4-31b-it/snapshots/3548789868c5356dbf307c98e6f609007b82b3eb"
+  temperature: 1.0
+  top_k: 64
+  top_p: 0.95
+  max_new_tokens: 4096 # one agent step (tool call or reply); context is replayed
+  streaming: "on"
+  chat_template_kwargs:
+    enable_thinking: false
+
+datasets:
+  - name: "nex-agentic-coding"
+    type: "performance"
+    # 300 random sessions (seed 42) for the ~90 min initial test; the full set is
+    # nex_agentic_coding_all.jsonl (see gemma4_31b_agentic_nex_all.yaml)
+    path: "/root/git/mlperfep/endpoints/gemma4-dataset/agentic/nex_agentic_coding_l35.jsonl"
+    agentic_inference:
+      turn_timeout_s: 3600.0
+      enable_salt: true # no KV reuse across dataset repeats
+      inject_tool_delay: false # the dataset has no recorded tool latencies
+      # num_trajectories_to_issue unset = one pass over the dataset (90 min cap applies)
+      stop_issuing_on_first_user_complete: true # end at the perf boundary, skip the tail
+
+settings:
+  runtime:
+    max_issue_duration_ms: 1800000 # 30 min
+
+  load_pattern:
+    type: "agentic_inference"
+    target_concurrency: 64 # live working set ~1.4M tok: overflows L1+L2 (588k), fits L1+L2+L3.5 (~1.95M)
+
+  client:
+    num_workers: 16
+    worker_initialization_timeout: 180
+
+endpoint_config:
+  endpoints:
+    - "http://localhost:30000"
+  api_key: null
+  api_type: "openai"
+
+report_dir: "results/sglang_gemma4_31b_agentic_nex_l35_c64/"

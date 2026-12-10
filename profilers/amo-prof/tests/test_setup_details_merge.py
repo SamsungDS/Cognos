@@ -49,6 +49,6 @@ def test_report_filename_ignores_bind_address_host(tmp_path):
     raw.mkdir()
     (raw / "setup_details.json").write_text(json.dumps(
         {"Host": "0.0.0.0", "Model": "gemma"}))
-    (raw / "gpu_config.json").write_text(json.dumps({"hostname": "testhost201.example.com"}))
+    (raw / "gpu_config.json").write_text(json.dumps({"hostname": "testhost201.domain.com"}))
     name = report_filename(raw, "combined", when=datetime(2026, 1, 1))
     assert "_testhost201_" in name and "_0_" not in name

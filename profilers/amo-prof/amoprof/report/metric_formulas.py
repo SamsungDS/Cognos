@@ -105,10 +105,18 @@ _RAW: Dict[str, str] = {
                         "in Bottleneck Analysis",
     "output throughput": "Δsglang_generation_tokens_total ÷ Δtime_sec over the WHOLE "
                          "selected window  [tok/s] — run average including idle time",
+    # The filter is on the throughput itself (common_kpis._active_values,
+    # amoprof.py's `_vals > 0`).  These notes said num_running_reqs > 0, which
+    # also keeps samples where requests were queued or prefilling but nothing
+    # was generated: 82 samples, 2,120.9 / 2,093.3, not the 72-sample
+    # 2,415.4 / 2,430.4 shown.
     "throughput mean": "mean(sglang_gen_throughput) over samples with "
-                       "sglang_num_running_reqs > 0  [tok/s]",
+                       "sglang_gen_throughput > 0 (generation-active)  [tok/s]  "
+                       "(fallback: summary gen_tp_active_mean, else "
+                       "Δgeneration_tokens_total ÷ Δtime_sec)",
     "throughput p50": "median(sglang_gen_throughput) over samples with "
-                      "sglang_num_running_reqs > 0  [tok/s]",
+                      "sglang_gen_throughput > 0 (generation-active)  [tok/s]  "
+                      "(fallback: summary gen_tp_active_p50, else the mean)",
     "peak throughput": "max(sglang_gen_throughput)  [tok/s]  "
                        "(fallback: Δsglang_generation_tokens_total ÷ Δtime_sec)",
     "input tps": "bench prompt_tokens ÷ bench elapsed_s  [tok/s]",
@@ -139,28 +147,35 @@ _RAW: Dict[str, str] = {
                 "gpu_timeseries.csv ← nvidia-smi utilization.gpu  [%]",
     "gpu util mean %": "mean(gpu_util[i,t]) over all GPUs i and samples t · "
                        "gpu_timeseries.csv ← nvidia-smi utilization.gpu  [%]",
-    "hbm used all gpus": "Σ mean(mem_used[i,t]) over GPUs i ÷ 1024  [GB]  · "
+    # Sizes are decimal GB (1e9 bytes) report-wide.  nvidia-smi reports MiB,
+    # so MiB × 1,048,576 ÷ 1e9; "÷ 1024" here described GiB the code never shows.
+    "hbm used all gpus": "Σ mean(mem_used[i,t]) over serving GPUs i  [MiB] × 1,048,576 ÷ 1e9  [GB]  · "
                          "gpu_timeseries.csv ← nvidia-smi memory.used",
-    "hbm used gb/gpu": "mean(mem_used[i,t]) ÷ 1024  [GB/GPU]  · "
+    "hbm used gb/gpu": "mean(mem_used[i,t])  [MiB] × 1,048,576 ÷ 1e9  [GB/GPU]  · "
                        "gpu_timeseries.csv ← nvidia-smi memory.used",
     "hbm util %": "mean(mem_used[i,t] ÷ mem_total[i]) × 100  [%]  · "
                   "gpu_timeseries.csv ← nvidia-smi memory.used/total",
     "gpu power": "max(power_w[i,t])  [W]  · "
                  "gpu_timeseries.csv ← nvidia-smi power.draw",
-    "hbm read bw": "model_bytes_per_GPU ÷ TPOT_s = "
-                   "(params × 2 bytes ÷ n_gpus) ÷ (tpot_ms ÷ 1000)  [GB/s]  "
-                   "(derived — nsys HBM counters inactive)",
+    "hbm bw (read + write)": "mean(DCGM_FI_PROF_DRAM_ACTIVE over serving GPUs) × "
+                             "HBM spec of the GPU model  [GB/s]  (reads + writes together)",
+    "hbm read bw (est.)": "params × bytes/param ÷ TP ÷ (tpot_ms ÷ 1000)  [GB/s]  "
+                          "(weights per decode step; only without DCGM DRAM_ACTIVE; "
+                          "dropped when above the HBM spec)",
+    "hbm write bw (est.)": "HBM_read_BW (est.) × 0.12  [GB/s]  (heuristic write:read ratio)",
+    "hbm bw util (est.)": "HBM_read_BW (est.) ÷ HBM spec × 100  [%]",
+    "hbm read bw": "params × bytes/param ÷ TP ÷ (tpot_ms ÷ 1000)  [GB/s]  "
+                   "(estimate, only without DCGM DRAM_ACTIVE)",
     "hbm write bw": "HBM_read_BW × 0.12  [GB/s]  "
-                    "(empirical write:read ratio for attention workloads)",
-    "hbm bw util": "HBM_read_BW ÷ hbm_peak_bw_gbs × 100  [%]",
-    "hbm peak bw": "device HBM2e theoretical peak from GPU model lookup  [GB/s]",
+                    "(heuristic write:read ratio; estimate only)",
+    "hbm peak bw": "HBM spec of the GPU model (gpu_config name + memory size)  [GB/s]",
     "hbm read txns/s": "HBM_read_BW × 10⁹ ÷ 64  [txn/s]  "
                        "(64 B = HBM2e cache line)",
     "hbm write txns/s": "HBM_write_BW × 10⁹ ÷ 64  [txn/s]  "
                         "(64 B = HBM2e cache line)",
 
     # ── L2 · host DRAM ────────────────────────────────────────────────────
-    "dram used": "(MemTotal − MemFree − Buffers − Cached) ÷ 1024³  [GB]  · "
+    "dram used": "(MemTotal − MemFree − Buffers − Cached)  [kB] × 1024 ÷ 1e9  [GB]  · "
                  "/proc/meminfo",
     "dram residency": "resident L2 KV bytes ÷ configured HiCache size  [GB / GB]",
     "dram bw": "dram_total_gb_s from amduprof_pcm_timeseries.csv  [GB/s]  "
@@ -174,7 +189,7 @@ _RAW: Dict[str, str] = {
     "dram bw util": "dram_total_gb_s ÷ dram_peak_theoretical_gbs × 100  [%]",
     "dram read txns/s": "dram_read_gb_s × 10⁹ ÷ 64  [txn/s]  "
                         "(64 B = DDR cache line)",
-    "dram used gb": "(MemTotal − MemFree − Buffers − Cached) ÷ 1024³  [GB]  · "
+    "dram used gb": "(MemTotal − MemFree − Buffers − Cached)  [kB] × 1024 ÷ 1e9  [GB]  · "
                     "/proc/meminfo",
 
     # ── L3 · storage bandwidth / IOPS / latency / queue ───────────────────
@@ -189,8 +204,8 @@ _RAW: Dict[str, str] = {
     "wr iops mean": "mean(wr_iops) · nvme_driver_timeseries.csv  [IO/s]",
     "wr latency": "mean(wr_lat_ms) · nvme_driver_timeseries.csv  [ms]  "
                   "(blktrace: mean(C−Q) per write)",
-    "rd size mean": "mean(size_bytes) over read events ÷ 1024  [KB]  · blktrace",
-    "wr size mean": "mean(size_bytes) over write events ÷ 1024  [KB]  · blktrace",
+    "rd size mean": "mean(size_bytes) over read events ÷ 1e3  [KB]  · blktrace",
+    "wr size mean": "mean(size_bytes) over write events ÷ 1e3  [KB]  · blktrace",
     "bytes written": "Σ write size_bytes over run  [B]  · blktrace "
                      "(cross-check: Δdata_units_written × 512000 from SMART)",
     "drive wear": "Δpercentage_used from nvme smart-log over run  [%]",
@@ -289,7 +304,7 @@ _RAW: Dict[str, str] = {
               "DCGM_FI_DEV_MEM_COPY_UTIL, else nvidia-smi utilization.memory; "
               "peak from GPU model — axis stays in % if the model is unknown)",
     "l1 hbm bw": "HBM active fraction \u00d7 device HBM peak GB/s  [GB/s]",
-    "l1 hbm used": "Σ mem_used[i] ÷ 1024 · gpu_timeseries.csv  [GB]",
+    "l1 hbm used": "Σ mem_used[i]  [MiB] × 1,048,576 ÷ 1e9 · gpu_timeseries.csv  [GB]",
     "l2 dram bw": "dram_total_gb_s · amduprof_pcm_timeseries.csv  [GB/s]",
     "l2 dram bw (kv movement est.)": "estimated L2 DRAM traffic derived from KV movement counters when a DRAM PMU counter is not available  [GB/s]",
     "l2 dram read bw": "dram_read_gb_s · amduprof_pcm_timeseries.csv  [GB/s]",
@@ -299,10 +314,13 @@ _RAW: Dict[str, str] = {
     # is what the sibling "L2 DRAM used (raw)" tile actually is; the two
     # numbers can and do diverge substantially when KV bytes/token is
     # over-estimated (sliding-window attention models, TP-sharding).
-    "l2 dram used": "sglang_hicache_host_used_tokens × KV_bytes_per_token ÷ 1024³  [GB]  · sglang_timeseries.csv · token-derived residency — an ESTIMATE, not a physical /proc/meminfo measurement",
-    "l2 kv residency (est )": "sglang_hicache_host_used_tokens × KV_bytes_per_token ÷ 1024³  [GB]  · sglang_timeseries.csv · token-derived residency — an ESTIMATE bounded above by raw physical DRAM (see 'Host DRAM used (physical)')",
-    "host dram used (physical)": "(MemTotal − MemFree − Buffers − Cached) ÷ 1024³  [GB]  · /proc/meminfo · dram_summary.json + dram_timeseries.csv · whole-node residency (weights + page cache + KV + everything else)",
-    "l2 dram used (raw)": "(MemTotal − MemFree − Buffers − Cached) ÷ 1024³  [GB]  · /proc/meminfo · dram_summary.json + dram_timeseries.csv · whole-node residency (weights + page cache + KV + everything else)",
+    # Decimal GB (÷ 1e9), as computed (gb_from_kib / gb_from_gib); these
+    # notes said ÷ 1024³, so a reader recomputing from the note got GiB
+    # (19.95 / 37.30 GiB) beside a tile reading 21.4 / 40 GB.
+    "l2 dram used": "sglang_hicache_host_used_tokens × KV_bytes_per_token ÷ 1e9  [GB]  · sglang_timeseries.csv · token-derived residency — an ESTIMATE, not a physical /proc/meminfo measurement",
+    "l2 kv residency (est )": "sglang_hicache_host_used_tokens × KV_bytes_per_token ÷ 1e9  [GB]  · sglang_timeseries.csv · token-derived residency — an ESTIMATE bounded above by raw physical DRAM (see 'Host DRAM used (physical)')",
+    "host dram used (physical)": "(MemTotal − MemFree − Buffers − Cached)  [kB] × 1024 ÷ 1e9  [GB]  · /proc/meminfo · dram_summary.json + dram_timeseries.csv · whole-node residency (weights + page cache + KV + everything else)",
+    "l2 dram used (raw)": "(MemTotal − MemFree − Buffers − Cached)  [kB] × 1024 ÷ 1e9  [GB]  · /proc/meminfo · dram_summary.json + dram_timeseries.csv · whole-node residency (weights + page cache + KV + everything else)",
     "l2 dram residency": "resident L2 KV bytes ÷ configured HiCache size  [GB / GB]",
     # ---- L3.5 (Mooncake / remote KV store) ----
     # normalise_label() strips the dot, so "L3.5 · x" becomes "l3 5 x";
@@ -315,8 +333,8 @@ _RAW: Dict[str, str] = {
     # ---- L2 derived from SGLang hicache counters (no PMU required) ----
     "l2 hicache used": "sglang_hicache_host_used_tokens × KV bytes/token ÷ 1024²  [GB] — measured L2 occupancy, independent of any DRAM PMU",
     "l2 hicache fill": "sglang_hicache_host_used_tokens ÷ sglang_hicache_host_total_tokens × 100  [%]",
-    "l2 l1->l2 evict bw": "Δsglang_evicted_tokens_total ÷ Δt × KV bytes/token ÷ 1024  [MB/s] — DERIVED from token movement, not a DRAM controller counter",
-    "l2 l2->l1 restore bw": "Δsglang_load_back_tokens_total ÷ Δt × KV bytes/token ÷ 1024  [MB/s] — DERIVED from token movement",
+    "l2 l1->l2 evict bw": "Δsglang_evicted_tokens_total ÷ Δt × KV bytes/token ÷ 1e6  [MB/s] — DERIVED from token movement, not a DRAM controller counter",
+    "l2 l2->l1 restore bw": "Δsglang_load_back_tokens_total ÷ Δt × KV bytes/token ÷ 1e6  [MB/s] — DERIVED from token movement",
     # Per-interval rate, NOT the run average the End Report tiles show.
     # Both are correct and they differ by the duty cycle: on a window that is
     # mostly idle the run average reads far lower, because idle intervals are
@@ -401,7 +419,7 @@ _RAW: Dict[str, str] = {
 
     # Bare axis labels used by the per-tier throughput cards, where the tier
     # is already stated in the card title rather than in the axis label.
-    "hbm used": "Σ mem_used[i] ÷ 1024 · gpu_timeseries.csv  [GB]",
+    "hbm used": "Σ mem_used[i]  [MiB] × 1,048,576 ÷ 1e9 · gpu_timeseries.csv  [GB]",
     "read bw": "rd_bw_mbs · nvme_driver_timeseries.csv  [MB/s]",
     "write bw": "wr_bw_mbs · nvme_driver_timeseries.csv  [MB/s]",
 

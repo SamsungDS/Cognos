@@ -269,7 +269,7 @@ def validate_html(html: str, label: str) -> Result:
     # The Inference Cache Tier line names every KV layer with its memory type
     # ("L1 (HBM: x GB) + ... + L3.5 (DRAM: a GB + CXL: b GB + ...)"), so a
     # report can be tied to its configuration from the header alone.
-    m_tier = re.search(r"Inference Cache Tier</b>:\s*([^<]+)", unesc)
+    m_tier = re.search(r"Inference Cache Tier(?: \(KV Pool\))?</b>:\s*([^<]+)", unesc)
     if m_tier and m_tier.group(1).strip().startswith("Enabled"):
         _line = m_tier.group(1)
         _layers = re.findall(r"(?:^|[·+]\s)(L(?:3\.5|1|2|3))\b", _line)
@@ -277,6 +277,43 @@ def validate_html(html: str, label: str) -> Result:
         r.check(bool(_layers) and "L1" in _layers and len(_typed) == len(_layers),
                 "LAYOUT Inference Cache Tier names each layer's memory type",
                 _line.strip()[:160])
+
+        # The line's L1 KV pool and the L1 HBM tile describe one device: the
+        # pool is part of HBM used, and the tile's breakdown (weights + KV
+        # pool + activations/runtime) carries the same pool and adds up to
+        # the tile's total.  The line once read "L1 (HBM: 112 GB)" over a tile
+        # of 271 GB / 344 GB with nothing saying the first was part of the
+        # second.  Older line forms ("L1 (HBM: D GB, KV pool P GB)" and
+        # "... total usage U of D GB [...], KV pool P GB)") are still read.
+        _hbm_tile = next(((v, n) for l, v, n in tiles
+                          if l.strip().lower().startswith("l1 hbm used")), ("", ""))
+        m_t = re.match(r"\s*([\d,.]+)\s*GB\s*/\s*([\d,.]+)\s*GB", _hbm_tile[0])
+        m_old = re.search(r"L1 \(HBM[^)]*?, KV pool ([\d,.]+) GB\)", _line)
+        m_new = re.search(r"L1 \(HBM: ([\d,.]+) GB\)", _line)
+        _pool = float((m_old or m_new).group(1).replace(",", "")) if (m_old or m_new) else None
+        m_split = re.search(r"Total usage ([\d,.]+) GB = (.*?KV pool ([\d,.]+) GB.*?"
+                            r"activations / runtime ([\d,.]+) GB)", _hbm_tile[1])
+        if m_t:
+            used = float(m_t.group(1).replace(",", ""))
+            if _pool is not None:
+                r.check(_pool <= used * 1.02,
+                        "TILES L1 KV pool in the cache tier fits inside L1 HBM used",
+                        f"KV pool {_pool:g} GB vs HBM used {used:g} GB")
+            if m_split:
+                _tot = float(m_split.group(1).replace(",", ""))
+                _parts = [float(x.replace(",", ""))
+                          for x in re.findall(r"([\d,]+\.\d+) GB", m_split.group(2))]
+                r.check(abs(_tot - used) <= max(0.1, 0.001 * used),
+                        "TILES L1 HBM tile's total usage equals its value",
+                        f"{_tot:g} vs {used:g} GB")
+                r.check(abs(sum(_parts) - _tot) <= max(0.15, 0.002 * _tot),
+                        "TILES L1 HBM tile's usage parts add up to its total",
+                        f"{' + '.join(f'{p:g}' for p in _parts)} = {sum(_parts):.1f} vs {_tot:g} GB")
+                if _pool is not None:
+                    _kvp = float(m_split.group(3).replace(",", ""))
+                    r.check(abs(_kvp - _pool) <= max(1.0, 0.01 * _pool),
+                            "TILES cache-tier L1 KV pool equals the HBM tile's KV pool",
+                            f"tier {_pool:g} GB vs tile {_kvp:g} GB")
 
     # HBM composition is a partition of the device: its bands must add up to
     # the capacity in the chart header.  KV in use was once counted twice,
@@ -293,6 +330,73 @@ def validate_html(html: str, label: str) -> Result:
             r.check(abs(sum(bands) - dev) <= max(0.06 * len(bands), dev * 0.01),
                     "CHARTS HBM composition bands sum to device capacity",
                     f"{' + '.join(f'{b:g}' for b in bands)} = {sum(bands):.1f} GB vs {dev:g} GB")
+
+    # Sizes are decimal (KB = 1e3, MB = 1e6, GB = 1e9) and a formula note must
+    # say the divisor the value was computed with.  "L2 KV residency (est.)
+    # 21.4 GB / 40 GB" carried "÷ 1024³ [GB]"; recomputed by the note it is
+    # 19.95 / 37.30 GiB.
+    _bin_notes = sorted({m_.group(0)[:90] for m_ in re.finditer(
+        r"÷ 1024(?:³| ·|\s)[^\[\]]{0,80}\[(?:KB|MB|GB)(?:/s|/GPU)?\]", _text(unesc))})
+    r.check(not _bin_notes, "TILES formula notes state the decimal divisor the value uses",
+            "; ".join(_bin_notes[:3]))
+
+    # Token_Reuse_Density is one figure report-wide.  The Executive and End
+    # Report once printed 256,407 and 439,552 for one run, from different KV
+    # sizes and different computed-prompt counters.
+    _trd_vals = sorted({float(x.replace(",", "")) for x in re.findall(
+        r"Token_Reuse_Density:?\s+([\d,]{2,})", _text(unesc), re.I)})
+    if len(_trd_vals) >= 2:
+        r.check(_trd_vals[-1] - _trd_vals[0] <= max(1.0, 0.005 * _trd_vals[-1]),
+                "CROSSTAB Token_Reuse_Density is one value report-wide",
+                ", ".join(f"{v:,.0f}" for v in _trd_vals))
+
+    # KV movement cannot exceed what it moves: backups are of KV already
+    # computed, prefetch serves reused prompt tokens.  A TP=8 run printed
+    # 735.7% and 201.2% -- per-rank counters added up eight times.
+    _tu = _text(unesc)
+    for mm in re.finditer(r"Backed up to [^:]{1,12}: [\d,]+ tokens = ([\d.]+)% of the KV generated", _tu):
+        r.check(float(mm.group(1)) <= 110.0,
+                "TILES L3 activity backups do not exceed the KV generated", mm.group(0)[:120])
+    for mm in re.finditer(r"prefetched from [^:]{1,12}: [\d,]+ tokens = ([\d.]+)% of the [\d,]+ reused", _tu):
+        r.check(float(mm.group(1)) <= 110.0,
+                "TILES L3 activity prefetch does not exceed the reused tokens", mm.group(0)[:120])
+
+    # The KV tier-cost card prints one calculation: the formula box's operands
+    # multiply out to its results, and the tiles show those same results.
+    # The formula once printed the cached-token count while the tiles had
+    # used total context tokens, so text and tiles disagreed by 1.29x.
+    i = unesc.find('class="kvtc-formula"')
+    if i >= 0:
+        _code = _html.unescape(unesc[i:unesc.find("</code>", i)])
+        _ms = {"µs": 1e-3, "ms": 1.0, "s": 1e3}
+        _from = {}
+        for mm in re.finditer(r"From (.+?)\s+: ([\d,]+) × ([\d.]+) (µs|ms)\s+=\s+([\d.]+) (ms|s)", _code):
+            name = mm.group(1).strip()
+            n, c = float(mm.group(2).replace(",", "")), float(mm.group(3)) * _ms[mm.group(4)]
+            res = float(mm.group(5)) * _ms[mm.group(6)]
+            _from[name] = res
+            r.check(abs(n * c - res) <= max(0.011, 0.01 * res),
+                    f"TILES tier cost '{name}' per-request = mean cached × per-token",
+                    f"{n:,.0f} × {c:g} ms = {n * c:.3f} ms vs printed {res:g} ms")
+        m_mean = re.search(r"=\s*[\d,]+ / [\d,]+\s+=\s+([\d,]+)", _code)
+        m_tile = re.search(r'data-tier="mean".*?font-family:monospace">([\d,]+)<', unesc, re.S)
+        if m_mean and m_tile:
+            r.check(m_mean.group(1) == m_tile.group(1),
+                    "TILES tier cost mean cached tokens/request agrees in tile and formula",
+                    f"tile {m_tile.group(1)} vs formula {m_mean.group(1)}")
+        _one = r"(?:(?!kvtc-tile).)*?"     # stay inside one tile
+        for mt in re.finditer(r'data-tier="(L[\d.]+)"' + _one + r'margin-bottom:3px">'
+                              r'([^<]+) read cost<' + _one + r'per request: ([\d.]+) (ms|s)<',
+                              unesc, re.S):
+            name = _html.unescape(mt.group(2))
+            if name in _from:
+                v = float(mt.group(3)) * _ms[mt.group(4)]
+                r.check(abs(v - _from[name]) <= max(0.011, 0.005 * v),
+                        f"TILES tier cost '{name}' tile matches the formula",
+                        f"tile {v:g} ms vs formula {_from[name]:g} ms")
+        r.warn('data-selfcheck="mismatch"' in unesc,
+               "TILES tier cost actual mix does not reproduce the observed TTFT",
+               "cache read at the stated bandwidths exceeds the observed TTFT")
 
     # ---- CROSSTAB ----------------------------------------------------------
     tabs = _tabs(html)

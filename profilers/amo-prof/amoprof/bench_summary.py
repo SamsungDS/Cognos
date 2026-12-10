@@ -106,10 +106,16 @@ def parse_bench_summary(source: str | Path) -> dict[str, Any]:
     label contains 'ms' or value range suggests milliseconds — heuristic).
     """
     text: str
+    def _exists(s: str) -> bool:
+        # A one-line JSON string longer than NAME_MAX makes exists() raise.
+        try:
+            return Path(s).exists()
+        except OSError:
+            return False
     is_path = (
         isinstance(source, Path) or
         (isinstance(source, str) and len(source) < 4096
-         and "\n" not in source and Path(source).exists())
+         and "\n" not in source and _exists(source))
     )
     if is_path:
         p = Path(source)
@@ -130,11 +136,26 @@ def parse_bench_summary(source: str | Path) -> dict[str, Any]:
     if json_data is not None:
         # Walk JSON, normalize keys
         for k, v in json_data.items():
+            # `vllm bench serve` / SGLang bench_serving --output-file write
+            # latencies as <stat>_<metric>_ms (mean_ttft_ms, p99_itl_ms, ...);
+            # canonical latency keys are in seconds.
+            if k.lower().endswith("_ms"):
+                canon = _canonicalize_json_key(k[:-3])
+                if canon and canon.endswith("_s") and isinstance(v, (int, float)):
+                    out[canon] = v / 1000.0
+                    continue
             # If the JSON already uses our canonical keys, keep them.
             # Otherwise try the label map for known variants.
             canon = _canonicalize_json_key(k)
             if canon:
                 out[canon] = v
+        n_done = json_data.get("completed")
+        if isinstance(n_done, (int, float)) and n_done > 0:
+            for total_key, avg_key in (("total_input_tokens", "avg_prompt_tokens"),
+                                       ("total_output_tokens", "avg_output_tokens")):
+                tot = json_data.get(total_key)
+                if isinstance(tot, (int, float)) and avg_key not in out:
+                    out[avg_key] = tot / n_done
         if out:
             return _post_process(out)
 
@@ -172,7 +193,7 @@ def _canonicalize_json_key(k: str) -> str | None:
     """Map common JSON key spellings to our canonical names."""
     k_lower = k.lower().replace(" ", "_").replace("-", "_")
     aliases = {
-        "total_requests": ["total_requests", "num_requests", "n_requests"],
+        "total_requests": ["total_requests", "num_requests", "n_requests", "completed"],
         "avg_prompt_tokens": ["avg_prompt_tokens", "mean_prompt_tokens",
                               "avg_prompt_length", "average_prompt_len", "average_prompt_length", "mean_prompt_len"],
         "avg_output_tokens": ["avg_output_tokens", "mean_output_tokens",
@@ -183,7 +204,9 @@ def _canonicalize_json_key(k: str) -> str | None:
         "p99_output_tokens": ["p99_output_tokens", "p99_output_length", "p99_output_len"],
         "max_prompt_tokens": ["max_prompt_tokens", "max_prompt_length"],
         "max_output_tokens": ["max_output_tokens", "max_output_length"],
-        "avg_ttft_s":    ["avg_ttft_s", "avg_ttft", "average_ttft", "mean_ttft", "mean_ttft_ms"],
+        # mean_ttft_ms is handled (with ms->s conversion) by the _ms rule in
+        # parse_bench_summary; listing it here stored milliseconds as seconds.
+        "avg_ttft_s":    ["avg_ttft_s", "avg_ttft", "average_ttft", "mean_ttft"],
         "median_ttft_s": ["median_ttft_s", "median_ttft", "p50_ttft"],
         "p90_ttft_s":    ["p90_ttft_s", "p90_ttft"],
         "p99_ttft_s":    ["p99_ttft_s", "p99_ttft"],
@@ -193,19 +216,20 @@ def _canonicalize_json_key(k: str) -> str | None:
         "p90_itl_s":    ["p90_itl_s", "p90_itl"],
         "p99_itl_s":    ["p99_itl_s", "p99_itl"],
         "max_itl_s":    ["max_itl_s", "max_itl"],
-        "avg_latency_s":    ["avg_latency_s", "avg_latency", "average_latency", "mean_latency"],
-        "median_latency_s": ["median_latency_s", "median_latency", "p50_latency"],
-        "p90_latency_s":    ["p90_latency_s", "p90_latency"],
-        "p99_latency_s":    ["p99_latency_s", "p99_latency"],
+        # e2el = end-to-end latency in vLLM / SGLang bench JSON.
+        "avg_latency_s":    ["avg_latency_s", "avg_latency", "average_latency", "mean_latency", "mean_e2el"],
+        "median_latency_s": ["median_latency_s", "median_latency", "p50_latency", "median_e2el"],
+        "p90_latency_s":    ["p90_latency_s", "p90_latency", "p90_e2el"],
+        "p99_latency_s":    ["p99_latency_s", "p99_latency", "p99_e2el"],
         "max_latency_s":    ["max_latency_s", "max_latency"],
         "input_tok_per_s":  ["input_tok_per_s", "input_token_throughput",
                              "input_tokens_per_s", "prompt_tps"],
         "output_tok_per_s": ["output_tok_per_s", "output_token_throughput",
-                             "output_tokens_per_s", "decode_tps"],
+                             "output_tokens_per_s", "decode_tps", "output_throughput"],
         "req_per_s":        ["req_per_s", "request_throughput", "requests_per_s", "throughput"],
         "cache_hit_rate":   ["cache_hit_rate", "cache_hit_ratio"],
         "duration_s":       ["duration_s", "duration", "total_time_s"],
-        "concurrency":      ["concurrency", "n_workers", "max_concurrent"],
+        "concurrency":      ["concurrency", "n_workers", "max_concurrent", "max_concurrency"],
         "request_rate":     ["request_rate", "qps"],
     }
     for canon, names in aliases.items():

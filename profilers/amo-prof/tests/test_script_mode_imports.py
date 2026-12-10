@@ -213,7 +213,7 @@ def main() -> int:
                              capture_output=True, text=True, cwd=str(_ROOT))
         _check("and the package passes it now", _r2.returncode, 0)
         _check("having actually scanned files",
-               "0 file(s) scanned" in _r2.stdout, False)
+               "(0 file(s) scanned" in _r2.stdout, False)
 
         # Put the regression back, in a copy, and require a non-zero exit.
         _bad_dir = _tmp / "bad" / "amoprof" / "report"
