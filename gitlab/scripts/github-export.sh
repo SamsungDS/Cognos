@@ -6,10 +6,16 @@
 #     other address becomes "[e-mail removed]";
 #   - with REPLACE_TEXT set, the file contents in every commit are changed by the rules in that file (the format of
 #     git filter-repo --replace-text: one "literal==>replacement" or "regex:pattern==>replacement" per line). The
-#     rules are kept outside this repository, so that what they remove is not published here.
+#     rules are kept outside this repository, so that what they remove is not published here;
+#   - with REPLACE_MESSAGE set, the commit messages are also changed by the rules in that file (same format);
+#   - with MAILMAP set, author and committer names and addresses are changed by that file (git-shortlog(1) mailmap
+#     format: "New Name <new@address> <old@address>");
+#   - with STRIP_BLOB_IDS set, the blobs listed in that file (one object id per line) are removed from every commit,
+#     e.g. binary files, which the REPLACE_TEXT rules do not change.
 # The same input always gives the same commits, so an export of a newer <branch> adds commits on top of the last one
-# and pushes to GitHub as a fast-forward. That holds only with the same REPLACE_TEXT rules every time, and a rule
-# must not match anything already published, or the commits that are on GitHub change.
+# and pushes to GitHub as a fast-forward. That holds only with the same REPLACE_TEXT, REPLACE_MESSAGE, MAILMAP and
+# STRIP_BLOB_IDS files every time; a changed file that affects anything already published changes the commits that
+# are on GitHub.
 #
 # Usage: gitlab/scripts/github-export.sh <repository> <branch> <out>
 #   <repository>  a path or URL to clone from, e.g. . (this checkout)
@@ -32,11 +38,17 @@ FILTER_REPO=${FILTER_REPO:-git-filter-repo}
 MAX_FILE_SIZE=${MAX_FILE_SIZE:-100M}
 command -v "$FILTER_REPO" > /dev/null || die "git-filter-repo not found (set FILTER_REPO)"
 [[ ! -e $OUT ]] || die "$OUT exists already"
-TEXT_RULES=()
-if [[ -n ${REPLACE_TEXT:-} ]]; then
-    [[ -f $REPLACE_TEXT ]] || die "REPLACE_TEXT file $REPLACE_TEXT not found"
-    TEXT_RULES=(--replace-text "$(realpath "$REPLACE_TEXT")")
-fi
+# The optional files: each must exist when set; absolute paths, because the export runs in $OUT.
+EXTRA=()
+for var in REPLACE_TEXT REPLACE_MESSAGE MAILMAP STRIP_BLOB_IDS; do
+    file=${!var:-}
+    [[ -z $file ]] && continue
+    [[ -f $file ]] || die "$var file $file not found"
+    printf -v "$var" '%s' "$(realpath "$file")"
+done
+[[ -n ${REPLACE_TEXT:-} ]] && EXTRA+=(--replace-text "$REPLACE_TEXT")
+[[ -n ${MAILMAP:-} ]] && EXTRA+=(--mailmap "$MAILMAP")
+[[ -n ${STRIP_BLOB_IDS:-} ]] && EXTRA+=(--strip-blobs-with-ids "$STRIP_BLOB_IDS")
 
 case $MAX_FILE_SIZE in
     *K) MAX_BYTES=$((${MAX_FILE_SIZE%K} * 1024)) ;;
@@ -56,7 +68,10 @@ cat > "$RULES" << EOF
 regex:[ \t]*<${EMAIL}>==>
 regex:${EMAIL}==>[e-mail removed]
 EOF
-"$FILTER_REPO" --quiet --strip-blobs-bigger-than "$MAX_FILE_SIZE" --replace-message "$RULES" ${TEXT_RULES[@]+"${TEXT_RULES[@]}"}
+# The REPLACE_MESSAGE rules run after the address rules above.
+[[ -z ${REPLACE_MESSAGE:-} ]] || cat "$REPLACE_MESSAGE" >> "$RULES"
+# No refs/replace/* in $OUT: they map the GitLab commit ids to the exported ones.
+"$FILTER_REPO" --quiet --replace-refs delete-no-add --strip-blobs-bigger-than "$MAX_FILE_SIZE" --replace-message "$RULES" ${EXTRA[@]+"${EXTRA[@]}"}
 
 after=$(git rev-list --count "$BRANCH")
 echo "$BRANCH: $before commits, $after exported ($((before - after)) left with no change)"

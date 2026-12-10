@@ -9,7 +9,7 @@
 | `ci/dev-set.py` | assembles a dev set or a release, with its `set.json` | no |
 | `ci/compat-check.sh` | proposes a major or minor release (buf, abidiff) | no |
 | `gitlab/scripts/api.py` | the GitLab API calls: job results, release branches, tags, merge requests, backports, release upload | yes |
-| `gitlab/scripts/github-export.sh` | makes the history for GitHub: no files over 100 MB, no e-mail addresses in commit messages, and the file changes of the optional `REPLACE_TEXT` rules, kept outside this repository; the same rules every time, so each export fast-forwards GitHub | no |
+| `gitlab/scripts/github-export.sh` | makes the history for GitHub: no files over 100 MB, no e-mail addresses in commit messages, and the changes of the optional files, kept outside this repository: `REPLACE_TEXT` rules for the files, `REPLACE_MESSAGE` rules for the commit messages, a `MAILMAP` for author and committer identities and `STRIP_BLOB_IDS` for blobs to drop (e.g. binaries); the same files every time, so each export fast-forwards GitHub | no |
 | `gitlab/scripts/tests/` | tests of all of the above: `run.sh` (file modes, shellcheck, unit tests) and `smoke.sh` | the smoke tests only |
 | `deploy/ansible/scripts/test-deploy.sh` | deploys the stack to two hosts with the playbooks, checks it, removes it and checks that nothing is left | no |
 | `deploy/ansible/scripts/fetch-packages.py` | puts the packages of a release, a dev set, a pipeline or a local build into `deploy/ansible/artifacts/SVK/` | uses the GitLab API to download |
